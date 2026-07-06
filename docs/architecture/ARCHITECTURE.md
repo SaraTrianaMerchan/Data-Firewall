@@ -1,9 +1,10 @@
 # ZierOS Data Firewall - Documento de Arquitectura
 
-**Versión:** 1.0.0  
+**Versión:** 2.0.0  
 **Fecha:** 2026-07-05  
-**Estado:** Borrador para revisión  
+**Estado:** Aprobado para implementación  
 **Autor:** Arquitectura de Producto  
+**Revisión:** Architecture Review Board (17 hallazgos incorporados)  
 
 ---
 
@@ -32,11 +33,34 @@
 
 ---
 
+## Changelog v2.0.0
+
+Cambios aplicados tras la revisión del Architecture Review Board:
+
+| Cambio | Tipo | Referencia |
+|---|---|---|
+| "Document" → "Information Asset" en todo el modelo | Crítico | Hallazgo 2.1 |
+| "Governance" dividido en Policy + Decision + Protection | Crítico | Hallazgo 1.1 |
+| `audit_entries` FK cambiada a `ON DELETE SET NULL` | Crítico | Hallazgo 8.1 |
+| PolicyDecision promovida de Value Object a Entity (FirewallVerdict) | Crítico | Hallazgo 1.3 |
+| PipelineExecution introducido como Aggregate Root | Crítico | Hallazgo 8.2 |
+| Inspection + Classification fusionados en Analysis | Recomendado | Hallazgo 1.2 |
+| Risk Assessment añadido como bounded context | Recomendado | Hallazgo 3.1 |
+| Aggregate Roots reducidos a 5 | Recomendado | Hallazgo 1.4 |
+| DataPassport enriquecido con provenance, custody_chain, score_history | Recomendado | Hallazgo 7.1 |
+| Catálogo de decisiones ampliado con enum extensible | Recomendado | Hallazgo 5.1 |
+| Business metrics y SLIs definidos | Recomendado | Hallazgo 9.1 |
+| Threat model STRIDE documentado | Recomendado | Hallazgo 10.1 |
+| ScoringRule interface definida | Recomendado | Hallazgo 6.2 |
+| LOPD-GDD y AI Act integrados como pilares regulatorios | Nuevo | Requisito del producto |
+
+---
+
 ## 1. Visión General
 
 ### Propósito
 
-ZierOS Data Firewall es una plataforma Enterprise que actúa como **capa de confianza entre los datos de una organización y cualquier sistema de Inteligencia Artificial**. Su misión es garantizar que ningún documento llegue a un modelo de IA sin haber sido inspeccionado, clasificado, protegido y auditado.
+ZierOS Data Firewall es una plataforma Enterprise que actúa como **capa de confianza entre los datos de una organización y cualquier sistema de Inteligencia Artificial**. Su misión es garantizar que ningún activo de información llegue a un modelo de IA sin haber sido inspeccionado, clasificado, evaluado en riesgo, protegido y auditado.
 
 ### Analogía Fundamental
 
@@ -47,18 +71,39 @@ Así como un firewall de red inspecciona el tráfico entre una red interna e Int
 El MVP se centra exclusivamente en:
 
 - **Formatos:** Excel (.xlsx) y CSV
-- **Capacidades:** Lectura, inspección, detección de datos sensibles, clasificación, aplicación de políticas, anonimización, cálculo de Trust Score, generación de Data Passport y producción de un JSON seguro para consumo por IA
+- **Capacidades:** Lectura, inspección, detección de datos sensibles, clasificación, evaluación de riesgo, aplicación de políticas, protección, cálculo de Trust Score, generación de Data Passport y producción de un JSON seguro para consumo por IA
 
 ### Principios Rectores
 
 | Principio | Significado en este contexto |
 |---|---|
-| La IA nunca es el primer lector | Todo documento pasa por el firewall antes de llegar a cualquier modelo |
+| La IA nunca es el primer lector | Todo activo pasa por el firewall antes de llegar a cualquier modelo |
 | Determinismo antes que IA generativa | Las decisiones críticas (bloqueo, anonimización) se basan en reglas deterministas, no en IA generativa |
 | Explicabilidad total | Toda transformación debe poder explicarse: qué se hizo, por qué, con qué regla |
-| Auditoría completa | Toda operación genera un registro inmutable |
+| Auditoría inmutable | Toda operación genera un registro que no puede eliminarse ni alterarse |
 | Independencia del proveedor de IA | El sistema funciona con cualquier proveedor de IA presente o futuro |
 | Modularidad extrema | Cada componente es sustituible sin afectar al resto |
+| Cumplimiento normativo por diseño | LOPD-GDD y AI Act están integrados en la arquitectura, no añadidos como capas posteriores |
+
+### Marco Regulatorio
+
+ZierOS Data Firewall opera bajo dos pilares regulatorios principales:
+
+**LOPD-GDD (Ley Orgánica 3/2018, de Protección de Datos Personales y garantía de los derechos digitales):**
+- Transposición española del RGPD (Reglamento UE 2016/679)
+- DNI y NIE son datos personales (identificadores nacionales)
+- Categorías especiales de datos (Art. 9 RGPD): salud, biometría, afiliación sindical, orientación sexual, creencias religiosas, origen étnico
+- Obligación de DPO para tratamientos a gran escala
+- Régimen sancionador de la AEPD (hasta 20M€ o 4% facturación global)
+- Derechos ARCO-POL (Acceso, Rectificación, Cancelación, Oposición, Portabilidad, Olvido, Limitación)
+
+**AI Act (Reglamento UE 2024/1689):**
+- Art. 10: Gobernanza de datos de entrenamiento y validación
+- Art. 11: Documentación técnica de sistemas de IA
+- Art. 12: Registro de actividades (logging) de sistemas de IA
+- Art. 13: Transparencia e información a los usuarios
+- Art. 14: Supervisión humana
+- Clasificación de riesgo: inaceptable, alto, limitado, mínimo
 
 ---
 
@@ -93,25 +138,50 @@ La arquitectura sigue un modelo de **Clean Architecture** con **capas concéntri
 
 ### Bounded Contexts
 
-El sistema se organiza en los siguientes Bounded Contexts, cada uno con su propio modelo de dominio:
+El sistema se organiza en **10 Bounded Contexts**: 8 operacionales + 1 transversal (Audit) + 1 de orquestación (Pipeline Execution).
 
 ```
 ┌──────────────┐    ┌──────────────┐    ┌──────────────┐
-│   Document   │───▶│  Inspection  │───▶│  Protection  │
-│   Ingestion  │    │  & Detection │    │  & Policy    │
-└──────────────┘    └──────────────┘    └──────────────┘
-                                              │
-                                              ▼
+│  INGESTION   │───▶│   ANALYSIS   │───▶│     RISK     │
+│              │    │              │    │  ASSESSMENT   │
+│ Information  │    │ Schema       │    │              │
+│ Asset        │    │ Detection    │    │ RiskFactor   │
+│              │    │ Classificatn │    │ RiskAssessmt │
+└──────────────┘    └──────────────┘    └──────┬───────┘
+                                               │
+                                               ▼
 ┌──────────────┐    ┌──────────────┐    ┌──────────────┐
-│    Audit     │◀───│   Passport   │◀───│    Trust     │
-│   & Logging  │    │  & Delivery  │    │   Scoring    │
+│   POLICY     │───▶│   DECISION   │◀───┘              │
+│              │    │              │                    │
+│ Policy       │    │ Firewall     │    ┌──────────────┐
+│ PolicyRule   │    │ Verdict      │──▶│  PROTECTION  │
+└──────────────┘    └──────────────┘    │              │
+                                        │ Strategy     │
+                                        │ ProtectedAsst│
+                                        └──────┬───────┘
+                                               │
+                                               ▼
+┌──────────────┐    ┌──────────────┐    ┌──────────────┐
+│    AUDIT     │◀───│   PASSPORT   │◀───│    TRUST     │
+│ (transversal)│    │              │    │   SCORING    │
+│              │    │ DataPassport │    │              │
+│ AuditEntry   │    │ Provenance   │    │ TrustScore   │
+│ (inmutable)  │    │ CustodyChain │    │ Dimensions   │
 └──────────────┘    └──────────────┘    └──────────────┘
+
+                    ┌──────────────┐
+                    │  PIPELINE    │  (orquestación)
+                    │  EXECUTION   │
+                    │              │
+                    │ PipelineExec │
+                    │ Status       │
+                    └──────────────┘
 ```
 
 ### Flujo de Datos de Alto Nivel
 
 ```
-  Documento         Documento         JSON
+  Activo            Activo            JSON
   Original          Protegido         Seguro
      │                  │                │
      ▼                  ▼                ▼
@@ -129,47 +199,51 @@ El sistema se organiza en los siguientes Bounded Contexts, cada uno con su propi
 
 ## 3. Componentes
 
-### 3.1 Document Ingestion Service
+### 3.1 Asset Ingestion Service
 
-Responsable de recibir documentos, validarlos y convertirlos en una representación interna normalizada.
+Responsable de recibir activos de información, validarlos y convertirlos en una representación interna normalizada.
 
-### 3.2 Schema Inspector
+### 3.2 Analysis Engine
 
-Analiza la estructura del documento: columnas, tipos de datos, cardinalidad, valores nulos, patrones estadísticos.
+Analiza el activo en tres pasos cohesivos: inspección de esquema, detección de datos sensibles y clasificación de contenido. Produce un `AnalysisReport` unificado.
 
-### 3.3 Sensitive Data Detector
+### 3.3 Risk Assessment Engine
 
-Motor de detección de datos sensibles basado en reglas deterministas (regex, validadores, checksums) y, opcionalmente, modelos NLP (spaCy/Presidio).
+Evalúa el riesgo del activo basándose en los findings de Analysis, el contexto normativo y el contexto de negocio. Produce un `RiskAssessment` cuantificado.
 
-### 3.4 Content Classifier
+### 3.4 Policy Engine
 
-Clasifica el contenido del documento según categorías de negocio (clientes, empleados, financiero, contratos, etc.) y niveles de sensibilidad.
+Motor de reglas que almacena y gestiona políticas configurables. CRUD administrativo puro. No ejecuta decisiones.
 
-### 3.5 Policy Engine
+### 3.5 Decision Engine
 
-Motor de reglas que evalúa políticas configurables y decide qué acciones aplicar sobre el documento.
+Recibe los inputs del pipeline (AnalysisReport, RiskAssessment, Policies) y emite un veredicto (FirewallVerdict) con las acciones a ejecutar. Motor stateless de evaluación.
 
 ### 3.6 Protection Engine
 
-Ejecuta las acciones de protección determinadas por el Policy Engine: anonimización, pseudonimización, enmascarado, hash, tokenización, redacción.
+Ejecuta las acciones de protección determinadas por el Decision Engine: anonimización, pseudonimización, enmascarado, hash, tokenización, redacción.
 
 ### 3.7 Trust Score Calculator
 
-Calcula una puntuación multidimensional de confianza basada en múltiples ejes evaluables e independientes.
+Calcula una puntuación multidimensional de confianza basada en 6 dimensiones independientes, DESPUÉS de aplicar las protecciones.
 
 ### 3.8 Data Passport Generator
 
-Genera el pasaporte que acompaña al documento durante todo su ciclo de vida.
+Genera la identidad digital del activo: provenance, cadena de custodia, historial de scores, certificación del tratamiento.
 
 ### 3.9 Secure Delivery Service
 
 Produce el JSON final seguro y lo entrega al consumidor autorizado.
 
-### 3.10 Audit Service
+### 3.10 Audit Service (Transversal)
 
-Registra toda operación, decisión y transformación de forma inmutable y consultable.
+Registra toda operación, decisión y transformación de forma inmutable y consultable. Escucha TODOS los eventos del sistema.
 
-### 3.11 Event Bus
+### 3.11 Pipeline Execution (Orquestación)
+
+Orquesta la secuencia completa de procesamiento y mantiene el estado de cada ejecución.
+
+### 3.12 Event Bus
 
 Infraestructura de comunicación interna entre bounded contexts basada en eventos de dominio.
 
@@ -177,104 +251,119 @@ Infraestructura de comunicación interna entre bounded contexts basada en evento
 
 ## 4. Responsabilidades de Cada Componente
 
-### 4.1 Document Ingestion Service
+### 4.1 Asset Ingestion Service
 
 | Aspecto | Detalle |
 |---|---|
-| **Responsabilidad** | Recibir, validar formato, extraer contenido y producir un `RawDocument` normalizado |
+| **Responsabilidad** | Recibir, validar formato, extraer contenido y producir un `InformationAsset` normalizado |
 | **Entrada** | Archivo .xlsx o .csv (MVP) |
-| **Salida** | `RawDocument` (representación interna tabular) |
+| **Salida** | `InformationAsset` (representación interna tabular) |
 | **Validaciones** | Formato soportado, tamaño máximo, encoding, integridad del archivo |
-| **Eventos emitidos** | `DocumentIngested` |
+| **Eventos emitidos** | `AssetIngested` |
 | **Dependencias** | Ninguna de dominio (es un puerto de entrada) |
 | **Tecnologías** | openpyxl (Excel), csv stdlib (CSV), pandas para normalización |
 
-### 4.2 Schema Inspector
+### 4.2 Analysis Engine
 
 | Aspecto | Detalle |
 |---|---|
-| **Responsabilidad** | Analizar estructura, tipos, cardinalidad, distribución de valores |
-| **Entrada** | `RawDocument` |
-| **Salida** | `SchemaProfile` (metadatos estructurales del documento) |
-| **Análisis** | Nombre de columnas, tipo inferido, % nulos, valores únicos, patrones detectados |
-| **Eventos emitidos** | `SchemaInspected` |
-| **Dependencias** | Document Ingestion (recibe `RawDocument`) |
-
-### 4.3 Sensitive Data Detector
-
-| Aspecto | Detalle |
-|---|---|
-| **Responsabilidad** | Detectar datos sensibles: PII, secretos, credenciales, datos financieros |
-| **Entrada** | `RawDocument` + `SchemaProfile` |
-| **Salida** | `DetectionReport` (lista de `SensitiveDataFinding`) |
-| **Estrategia de detección** | Pipeline de detectores encadenados: regex → validadores → NLP → custom |
+| **Responsabilidad** | Analizar esquema, detectar datos sensibles y clasificar contenido |
+| **Entrada** | `InformationAsset` |
+| **Salida** | `AnalysisReport` (unifica SchemaProfile + Findings + Classification) |
+| **Schema Inspection** | Nombre de columnas, tipo inferido, % nulos, valores únicos, patrones |
+| **Detección** | Pipeline de detectores: regex → validadores → NLP → custom |
 | **Detectores MVP** | DNI/NIE, emails, teléfonos, IBAN, tarjetas, API keys, tokens, contraseñas |
-| **Eventos emitidos** | `SensitiveDataDetected` |
-| **Extensibilidad** | Interfaz `Detector` con método `detect(cell_value, column_context) → list[Finding]` |
-
-### 4.4 Content Classifier
-
-| Aspecto | Detalle |
-|---|---|
-| **Responsabilidad** | Clasificar contenido por categoría de negocio y nivel de sensibilidad |
-| **Entrada** | `RawDocument` + `SchemaProfile` + `DetectionReport` |
-| **Salida** | `ClassificationResult` |
+| **Clasificación** | Categoría de negocio + nivel de sensibilidad + flags regulatorios |
 | **Niveles de sensibilidad** | `PUBLIC`, `INTERNAL`, `CONFIDENTIAL`, `RESTRICTED`, `TOP_SECRET` |
-| **Categorías de negocio** | Clientes, Empleados, Proveedores, Financiero, Contratos, RRHH, etc. |
-| **Eventos emitidos** | `ContentClassified` |
+| **Eventos emitidos** | `AssetAnalyzed` |
+| **Extensibilidad** | Interfaz `Detector` con método `detect(cell_value, column_context) → list[Finding]` |
+| **Extensibilidad** | Interfaz `Classifier` para clasificadores custom |
+| **Cumplimiento LOPD-GDD** | Detecta categorías especiales (Art. 9 RGPD), identifica datos de menores, flags de consentimiento |
+| **Cumplimiento AI Act** | Art. 10: documenta qué datos se analizan y su gobernanza |
 
-### 4.5 Policy Engine
+### 4.3 Risk Assessment Engine
 
 | Aspecto | Detalle |
 |---|---|
-| **Responsabilidad** | Evaluar reglas y decidir acciones: permitir, bloquear, anonimizar, requerir aprobación |
-| **Entrada** | `ClassificationResult` + `DetectionReport` + políticas configuradas |
-| **Salida** | `PolicyDecision` (lista de `PolicyAction`) |
+| **Responsabilidad** | Evaluar riesgo del activo antes de la decisión |
+| **Entrada** | `AnalysisReport` |
+| **Salida** | `RiskAssessment` |
+| **Niveles de riesgo** | `LOW`, `MEDIUM`, `HIGH`, `CRITICAL` |
+| **Factores** | pii_exposure, credential_leak, regulatory_violation, business_sensitivity, reidentification_risk |
+| **Eventos emitidos** | `RiskAssessed` |
+| **Cumplimiento LOPD-GDD** | Evalúa impacto según categoría de datos (Art. 35 RGPD: DPIA) |
+| **Cumplimiento AI Act** | Art. 14: informa la supervisión humana con evaluación cuantificada |
+
+### 4.4 Policy Engine
+
+| Aspecto | Detalle |
+|---|---|
+| **Responsabilidad** | Almacenar, versionar y gestionar políticas |
+| **Entrada** | Configuración administrativa |
+| **Salida** | `Policy` (entidades gestionadas) |
 | **Modelo de reglas** | Condición → Acción, con prioridades y herencia |
-| **Eventos emitidos** | `PolicyEvaluated` |
+| **Referencia normativa** | Cada regla puede referenciar una normativa: `regulatory_reference: str | None` |
+| **Eventos emitidos** | `PolicyCreated`, `PolicyUpdated` |
 | **Extensibilidad** | Nuevas condiciones y acciones sin modificar el motor |
+
+### 4.5 Decision Engine
+
+| Aspecto | Detalle |
+|---|---|
+| **Responsabilidad** | Evaluar policies contra el análisis y riesgo, emitir veredicto |
+| **Entrada** | `AnalysisReport` + `RiskAssessment` + políticas activas |
+| **Salida** | `FirewallVerdict` (Entity con identidad propia) |
+| **Decisiones MVP** | `ALLOW`, `BLOCK`, `PROTECT` |
+| **Decisiones futuras** | `ALLOW_LOCAL_ONLY`, `ESCALATE`, `REQUIRE_DPO`, `REQUIRE_CISO`, `SANDBOX`, `EXPIRE`, `AUDIT_ENHANCED` |
+| **Eventos emitidos** | `VerdictIssued`, `AssetBlocked` |
+| **Cumplimiento AI Act** | Art. 13: transparencia en la decisión con rationale explícito |
+| **Cumplimiento AI Act** | Art. 14: decisiones que requieren supervisión humana (ESCALATE, REQUIRE_DPO) |
 
 ### 4.6 Protection Engine
 
 | Aspecto | Detalle |
 |---|---|
-| **Responsabilidad** | Ejecutar las acciones de protección decididas por el Policy Engine |
-| **Entrada** | `RawDocument` + `PolicyDecision` |
-| **Salida** | `ProtectedDocument` |
+| **Responsabilidad** | Ejecutar las acciones de protección decididas |
+| **Entrada** | `InformationAsset` + `FirewallVerdict` |
+| **Salida** | `ProtectedAsset` |
 | **Estrategias MVP** | Anonimización (reemplazo), enmascarado (parcial), hash (SHA-256), redacción (eliminación) |
-| **Eventos emitidos** | `DocumentProtected` |
+| **Eventos emitidos** | `AssetProtected` |
 | **Reversibilidad** | Pseudonimización permite reversión con clave; anonimización es irreversible |
+| **Cumplimiento LOPD-GDD** | Implementa minimización de datos (Art. 5.1.c RGPD), anonimización, pseudonimización (Art. 4.5 RGPD) |
 
 ### 4.7 Trust Score Calculator
 
 | Aspecto | Detalle |
 |---|---|
-| **Responsabilidad** | Calcular puntuación multidimensional de confianza |
-| **Entrada** | `DetectionReport` + `ClassificationResult` + `PolicyDecision` + `ProtectedDocument` |
-| **Salida** | `TrustScore` (agregación explicable de dimensiones) |
+| **Responsabilidad** | Calcular puntuación multidimensional de confianza del output protegido |
+| **Entrada** | `AnalysisReport` + `RiskAssessment` + `ProtectedAsset` |
+| **Salida** | `TrustScore` (6 dimensiones) |
 | **Dimensiones** | Privacy, Security, Compliance, Business Sensitivity, AI Readiness, Data Quality |
+| **Interfaz** | `ScoringRule`: `calculate(analysis, risk, protections) → DimensionScore` + `explain() → str` |
 | **Eventos emitidos** | `TrustScoreCalculated` |
 
 ### 4.8 Data Passport Generator
 
 | Aspecto | Detalle |
 |---|---|
-| **Responsabilidad** | Generar el pasaporte inmutable que acompaña al documento |
+| **Responsabilidad** | Generar la identidad digital del activo |
 | **Entrada** | Todos los resultados anteriores del pipeline |
-| **Salida** | `DataPassport` |
-| **Contenido** | ID, hash, fecha, tipo, clasificación, riesgo, políticas, anonimizaciones, modelos autorizados, caducidad, versión, historial |
+| **Salida** | `DataPassport` (con provenance, custody_chain, score_history) |
+| **Contenido** | ID, hash, fecha, tipo, clasificación, riesgo, políticas, protecciones, modelos autorizados, caducidad, provenance, cadena de custodia, historial de scores |
 | **Eventos emitidos** | `PassportGenerated` |
-| **Almacenamiento** | Independiente del documento original |
+| **Almacenamiento** | Independiente del activo original |
+| **Cumplimiento AI Act** | Art. 11: documentación técnica del tratamiento |
+| **Cumplimiento AI Act** | Art. 12: registro de actividades del sistema |
 
 ### 4.9 Secure Delivery Service
 
 | Aspecto | Detalle |
 |---|---|
 | **Responsabilidad** | Producir y entregar el JSON final seguro |
-| **Entrada** | `ProtectedDocument` + `DataPassport` + `TrustScore` |
+| **Entrada** | `ProtectedAsset` + `DataPassport` + `TrustScore` |
 | **Salida** | `SecureOutput` (JSON listo para consumo por IA) |
 | **Validación** | Verifica que el Trust Score supera el umbral configurado |
-| **Eventos emitidos** | `DocumentDelivered` o `DocumentBlocked` |
+| **Eventos emitidos** | `AssetDelivered` o `AssetBlocked` |
 
 ### 4.10 Audit Service
 
@@ -282,9 +371,21 @@ Infraestructura de comunicación interna entre bounded contexts basada en evento
 |---|---|
 | **Responsabilidad** | Registrar toda operación de forma inmutable |
 | **Entrada** | Todos los eventos de dominio |
-| **Salida** | `AuditEntry` persistido |
-| **Requisitos** | Inmutabilidad, consultable, exportable, retención configurable |
+| **Salida** | `AuditEntry` persistido (inmutable) |
+| **Requisitos** | Inmutabilidad real (ON DELETE SET NULL), consultable, exportable, retención configurable |
 | **Eventos emitidos** | `AuditEntryCreated` |
+| **Cumplimiento LOPD-GDD** | Registro de actividades de tratamiento (Art. 30 RGPD) |
+| **Cumplimiento AI Act** | Art. 12: logs de actividad del sistema de IA |
+
+### 4.11 Pipeline Execution
+
+| Aspecto | Detalle |
+|---|---|
+| **Responsabilidad** | Orquestar la secuencia del pipeline y mantener su estado |
+| **Entrada** | Trigger de procesamiento (API request) |
+| **Salida** | `PipelineExecution` con estado final |
+| **Estados** | `STARTED`, `ANALYZING`, `ASSESSING_RISK`, `DECIDING`, `PROTECTING`, `SCORING`, `GENERATING_PASSPORT`, `DELIVERING`, `COMPLETED`, `FAILED` |
+| **Eventos emitidos** | `PipelineStarted`, `PipelineCompleted`, `PipelineFailed` |
 
 ---
 
@@ -308,32 +409,33 @@ La capa de Dominio NO conoce:
 ### Dependencias entre Bounded Contexts
 
 ```
-Document Ingestion
+Asset Ingestion
     │
-    ├──▶ Schema Inspector
+    ├──▶ Analysis Engine (schema + detection + classification)
     │        │
     │        ▼
-    ├──▶ Sensitive Data Detector ◀── (usa SchemaProfile como contexto)
+    ├──▶ Risk Assessment ◀── (usa AnalysisReport)
     │        │
     │        ▼
-    ├──▶ Content Classifier ◀── (usa DetectionReport + SchemaProfile)
+    ├──▶ Decision Engine ◀── (usa RiskAssessment + AnalysisReport + Policies)
     │        │
     │        ▼
-    ├──▶ Policy Engine ◀── (usa ClassificationResult + DetectionReport)
+    ├──▶ Protection Engine ◀── (usa FirewallVerdict + InformationAsset)
     │        │
     │        ▼
-    ├──▶ Protection Engine ◀── (usa PolicyDecision + RawDocument)
-    │        │
-    │        ▼
-    ├──▶ Trust Score Calculator ◀── (usa todos los resultados anteriores)
+    ├──▶ Trust Score Calculator ◀── (usa AnalysisReport + RiskAssessment + ProtectedAsset)
     │        │
     │        ▼
     ├──▶ Data Passport Generator ◀── (usa todos los resultados)
     │        │
     │        ▼
-    └──▶ Secure Delivery Service ◀── (usa ProtectedDocument + Passport + Score)
+    └──▶ Secure Delivery Service ◀── (usa ProtectedAsset + Passport + Score)
+
+Policy Engine ──▶ Decision Engine (provee políticas activas)
 
 Audit Service ◀── (escucha TODOS los eventos del pipeline)
+
+Pipeline Execution ──▶ Orquesta todos los pasos anteriores
 ```
 
 ### Dependencias de Infraestructura
@@ -363,79 +465,120 @@ Audit Service ◀── (escucha TODOS los eventos del pipeline)
 ### Bounded Context Map
 
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                    ZierOS Data Firewall                       │
-│                                                              │
-│  ┌──────────────────┐  Events   ┌──────────────────────┐    │
-│  │    INGESTION      │─────────▶│    INSPECTION         │    │
-│  │                   │          │                       │    │
-│  │  RawDocument      │          │  SchemaProfile        │    │
-│  │  DocumentMetadata │          │  SensitiveDataFinding │    │
-│  │  FileSource       │          │  DetectionReport      │    │
-│  └──────────────────┘          │  Detector (interface)  │    │
-│                                 └───────────┬───────────┘    │
-│                                             │ Events         │
-│                                             ▼                │
-│  ┌──────────────────┐          ┌──────────────────────┐     │
-│  │    AUDIT          │◀─Events─│    CLASSIFICATION     │     │
-│  │                   │         │                       │     │
-│  │  AuditEntry       │         │  ClassificationResult │     │
-│  │  AuditTrail       │         │  SensitivityLevel     │     │
-│  │  AuditQuery       │         │  BusinessCategory     │     │
-│  └──────────────────┘          └───────────┬───────────┘     │
-│         ▲                                  │ Events          │
-│         │                                  ▼                 │
-│  ┌──────┴───────────┐          ┌──────────────────────┐     │
-│  │    PASSPORT       │◀─Events─│    GOVERNANCE         │     │
-│  │                   │         │                       │     │
-│  │  DataPassport     │         │  Policy               │     │
-│  │  PassportVersion  │         │  PolicyRule            │     │
-│  │  PassportHistory  │         │  PolicyDecision        │     │
-│  └──────────────────┘          │  PolicyAction          │     │
-│         ▲                      │  ProtectionStrategy    │     │
-│         │                      │  ProtectedDocument     │     │
-│  ┌──────┴───────────┐          └───────────┬───────────┘     │
-│  │    TRUST          │◀─Events─────────────┘                 │
-│  │                   │                                       │
-│  │  TrustScore       │          ┌──────────────────────┐     │
-│  │  ScoreDimension   │─Events──▶│    DELIVERY           │     │
-│  │  ScoreWeight      │          │                       │     │
-│  │  ScoringRule      │          │  SecureOutput         │     │
-│  └──────────────────┘          │  DeliveryDecision     │     │
-│                                 └──────────────────────┘     │
-└─────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────┐
+│                      ZierOS Data Firewall                        │
+│                                                                  │
+│  ┌──────────────────┐  Events   ┌────────────────────────┐      │
+│  │    INGESTION      │─────────▶│       ANALYSIS          │      │
+│  │                   │          │                         │      │
+│  │  InformationAsset │          │  SchemaProfile          │      │
+│  │  AssetMetadata    │          │  SensitiveDataFinding   │      │
+│  │  FileSource       │          │  ClassificationResult   │      │
+│  └──────────────────┘          │  AnalysisReport          │      │
+│                                 │  Detector (interface)    │      │
+│                                 │  Classifier (interface)  │      │
+│                                 └───────────┬────────────┘      │
+│                                             │ Events            │
+│                                             ▼                   │
+│                                 ┌────────────────────────┐      │
+│                                 │    RISK ASSESSMENT      │      │
+│                                 │                         │      │
+│                                 │  RiskAssessment         │      │
+│                                 │  RiskFactor             │      │
+│                                 │  RegulatoryRisk         │      │
+│                                 └───────────┬────────────┘      │
+│                                             │ Events            │
+│                                             ▼                   │
+│  ┌──────────────────┐          ┌────────────────────────┐       │
+│  │    POLICY         │─────────▶│      DECISION           │       │
+│  │                   │         │                         │       │
+│  │  Policy (AR)      │         │  FirewallVerdict        │       │
+│  │  PolicyRule       │         │  ResolvedAction         │       │
+│  └──────────────────┘          └───────────┬────────────┘       │
+│                                             │ Events            │
+│                                             ▼                   │
+│                                 ┌────────────────────────┐      │
+│                                 │     PROTECTION          │      │
+│                                 │                         │      │
+│                                 │  ProtectionStrategy(if) │      │
+│                                 │  ProtectedAsset         │      │
+│                                 └───────────┬────────────┘      │
+│                                             │ Events            │
+│                                             ▼                   │
+│                                 ┌────────────────────────┐      │
+│  ┌──────────────────┐          │    TRUST SCORING        │      │
+│  │    AUDIT          │          │                         │      │
+│  │  (transversal)    │          │  TrustScore             │      │
+│  │                   │◀─Events─│  ScoreDimension         │      │
+│  │  AuditEntry (AR)  │          │  ScoringRule (interface)│      │
+│  └──────────────────┘          └───────────┬────────────┘      │
+│         ▲                                  │ Events            │
+│         │                                  ▼                   │
+│         │              ┌────────────────────────┐              │
+│         │◀─────Events──│      PASSPORT           │              │
+│         │              │                         │              │
+│         │              │  DataPassport (AR)       │              │
+│         │              │  AssetProvenance         │              │
+│         │              │  CustodyChain            │              │
+│         │              │  ScoreHistory            │              │
+│         │              └────────────────────────┘              │
+│         │                                                      │
+│         │              ┌────────────────────────┐              │
+│         │◀─────Events──│  PIPELINE EXECUTION     │              │
+│                        │  (orquestación)         │              │
+│                        │                         │              │
+│                        │  PipelineExecution (AR)  │              │
+│                        │  PipelineStep            │              │
+│                        └────────────────────────┘              │
+└─────────────────────────────────────────────────────────────────┘
+
+AR = Aggregate Root
 ```
 
 ### Lenguaje Ubicuo (Ubiquitous Language)
 
 | Término | Definición |
 |---|---|
-| **Document** | Cualquier archivo que entra al sistema para ser analizado |
-| **RawDocument** | Representación interna normalizada de un documento antes de protección |
-| **ProtectedDocument** | Documento tras aplicar las acciones de protección |
+| **Information Asset** | Cualquier activo de información que entra al sistema para ser analizado. Generaliza "documento" para soportar futuras fuentes (API, query, stream) |
+| **InformationAsset** | Representación interna normalizada de un activo antes de protección |
+| **ProtectedAsset** | Activo tras aplicar las acciones de protección |
 | **Finding** | Dato sensible detectado con su tipo, ubicación y confianza |
-| **Detection** | Proceso de identificar datos sensibles en un documento |
-| **Classification** | Asignación de categoría de negocio y nivel de sensibilidad |
+| **AnalysisReport** | Resultado unificado del análisis: schema + findings + classification |
+| **RiskAssessment** | Evaluación cuantificada del riesgo del activo antes de la decisión |
 | **Policy** | Regla configurable que determina acciones sobre datos |
-| **PolicyDecision** | Resultado de evaluar todas las políticas aplicables |
+| **FirewallVerdict** | Resultado de evaluar todas las políticas aplicables. Entity con identidad propia |
 | **Protection** | Acción concreta de transformación para proteger datos |
-| **Trust Score** | Puntuación multidimensional de confianza de un documento |
-| **Data Passport** | Registro inmutable que acompaña al documento y certifica su tratamiento |
+| **Trust Score** | Puntuación multidimensional de confianza del output protegido |
+| **Data Passport** | Identidad digital del activo: provenance, custodia, scores, certificación |
 | **Secure Output** | JSON final que puede ser consumido por un modelo de IA |
 | **Audit Trail** | Registro inmutable de todas las operaciones realizadas |
-| **Pipeline** | Secuencia completa de procesamiento de un documento |
-| **Firewall Decision** | Decisión final: ALLOW, BLOCK, ALLOW_WITH_PROTECTION |
+| **Pipeline Execution** | Ejecución completa del pipeline sobre un activo, con estado y trazabilidad |
+| **Firewall Decision** | Decisión final: `ALLOW`, `BLOCK`, `PROTECT` (MVP) |
 
 ---
 
 ## 7. Entidades Principales
 
-### 7.1 RawDocument (Aggregate Root - Ingestion Context)
+### Aggregate Roots (5)
+
+El modelo define 5 Aggregate Roots, cada uno con invariantes de negocio propios:
+
+1. **InformationAsset** - Ciclo de vida del activo
+2. **Policy** - Reglas de validación, versionado, habilitación
+3. **DataPassport** - Caducidad, versionado, firma, ciclo de vida
+4. **PipelineExecution** - Estado de la ejecución, pasos completados, correlación
+5. **AuditEntry** - Inmutable, con identidad propia
+
+Los resultados intermedios del pipeline (AnalysisReport, RiskAssessment, FirewallVerdict, TrustScore) son **Entities** cuya consistencia está gobernada por la PipelineExecution.
+
+### 7.1 InformationAsset (Aggregate Root - Ingestion Context)
 
 ```
-RawDocument
-├── document_id: DocumentId (UUID)
+InformationAsset
+├── asset_id: AssetId (UUID)
 ├── file_name: str
+├── source_type: SourceType (FILE | API | STREAM | QUERY)  # MVP: solo FILE
+├── content_type: ContentType (TABULAR | TEXT | STRUCTURED | BINARY)  # MVP: solo TABULAR
 ├── file_type: FileType (XLSX | CSV)
 ├── file_hash: SHA256Hash
 ├── file_size_bytes: int
@@ -443,8 +586,8 @@ RawDocument
 ├── ingested_at: datetime (UTC)
 ├── columns: list[ColumnDefinition]
 ├── row_count: int
-├── metadata: DocumentMetadata
-└── status: DocumentStatus (INGESTED | PROCESSING | COMPLETED | FAILED)
+├── metadata: AssetMetadata
+└── status: AssetStatus (INGESTED | PROCESSING | COMPLETED | FAILED)
 ```
 
 ### 7.2 ColumnDefinition (Value Object)
@@ -460,55 +603,71 @@ ColumnDefinition
 └── patterns: list[str]
 ```
 
-### 7.3 SensitiveDataFinding (Entity - Inspection Context)
+### 7.3 AnalysisReport (Entity - Analysis Context)
 
 ```
-SensitiveDataFinding
-├── finding_id: FindingId (UUID)
-├── document_id: DocumentId
-├── column_index: int
-├── column_name: str
-├── row_indices: list[int]
-├── data_type: SensitiveDataType (PII_DNI | PII_EMAIL | PII_PHONE | FINANCIAL_IBAN | SECRET_API_KEY | ...)
-├── category: SensitiveCategory (PII | FINANCIAL | CREDENTIALS | BUSINESS_SECRET)
-├── confidence: float (0.0 - 1.0)
-├── detector_id: str
-├── sample_match: str (parcialmente enmascarado)
-├── occurrence_count: int
-└── detected_at: datetime (UTC)
-```
-
-### 7.4 DetectionReport (Aggregate Root - Inspection Context)
-
-```
-DetectionReport
+AnalysisReport
 ├── report_id: ReportId (UUID)
-├── document_id: DocumentId
+├── asset_id: AssetId
+├── execution_id: ExecutionId
+├── schema_profile: SchemaProfile
 ├── findings: list[SensitiveDataFinding]
 ├── total_findings: int
 ├── findings_by_category: dict[SensitiveCategory, int]
 ├── findings_by_type: dict[SensitiveDataType, int]
 ├── detectors_used: list[str]
 ├── detection_duration_ms: int
-├── created_at: datetime (UTC)
-└── risk_summary: RiskSummary
-```
-
-### 7.5 ClassificationResult (Aggregate Root - Classification Context)
-
-```
-ClassificationResult
-├── classification_id: ClassificationId (UUID)
-├── document_id: DocumentId
 ├── sensitivity_level: SensitivityLevel (PUBLIC | INTERNAL | CONFIDENTIAL | RESTRICTED | TOP_SECRET)
 ├── business_categories: list[BusinessCategory]
-├── column_classifications: list[ColumnClassification]
-├── regulatory_flags: list[RegulatoryFlag] (GDPR | AI_ACT | ISO27001 | NIS2 | ENS)
+├── regulatory_flags: list[RegulatoryFlag] (RGPD | LOPD_GDD | AI_ACT | ISO27001 | NIS2 | ENS)
 ├── classification_rationale: str
-└── classified_at: datetime (UTC)
+├── risk_summary: RiskSummary
+└── created_at: datetime (UTC)
 ```
 
-### 7.6 Policy (Aggregate Root - Governance Context)
+### 7.4 SensitiveDataFinding (Entity - Analysis Context)
+
+```
+SensitiveDataFinding
+├── finding_id: FindingId (UUID)
+├── asset_id: AssetId
+├── column_index: int
+├── column_name: str
+├── row_indices: list[int]
+├── data_type: SensitiveDataType (PII_DNI | PII_NIE | PII_EMAIL | PII_PHONE | FINANCIAL_IBAN | SECRET_API_KEY | ...)
+├── category: SensitiveCategory (PII | FINANCIAL | CREDENTIALS | BUSINESS_SECRET | SPECIAL_CATEGORY)
+├── confidence: float (0.0 - 1.0)
+├── detector_id: str
+├── sample_match: str (parcialmente enmascarado)
+├── occurrence_count: int
+├── lopd_category: LOPDCategory | None  # BASIC_PII | SPECIAL_CATEGORY | CRIMINAL | MINOR
+└── detected_at: datetime (UTC)
+```
+
+### 7.5 RiskAssessment (Entity - Risk Assessment Context)
+
+```
+RiskAssessment
+├── assessment_id: AssessmentId (UUID)
+├── asset_id: AssetId
+├── execution_id: ExecutionId
+├── overall_risk: RiskLevel (LOW | MEDIUM | HIGH | CRITICAL)
+├── risk_factors: list[RiskFactor]
+│   ├── factor_type: str (pii_exposure | credential_leak | regulatory_violation | ...)
+│   ├── severity: float (0.0 - 1.0)
+│   ├── likelihood: float (0.0 - 1.0)
+│   └── description: str
+├── regulatory_risks: list[RegulatoryRisk]
+│   ├── regulation: str (LOPD-GDD | AI_ACT | RGPD)
+│   ├── article: str (e.g., "Art. 9 RGPD")
+│   ├── risk_description: str
+│   └── severity: RiskLevel
+├── requires_dpia: bool  # Art. 35 RGPD: Data Protection Impact Assessment
+├── assessment_rationale: str
+└── assessed_at: datetime (UTC)
+```
+
+### 7.6 Policy (Aggregate Root - Policy Context)
 
 ```
 Policy
@@ -518,6 +677,7 @@ Policy
 ├── priority: int
 ├── enabled: bool
 ├── rules: list[PolicyRule]
+├── regulatory_reference: str | None  # e.g., "RGPD Art. 5(1)(c) - Minimización"
 ├── created_at: datetime (UTC)
 ├── updated_at: datetime (UTC)
 └── version: int
@@ -529,35 +689,57 @@ Policy
 PolicyRule
 ├── rule_id: RuleId (UUID)
 ├── condition: PolicyCondition
-│   ├── field: str (e.g., "sensitivity_level", "data_type", "category")
+│   ├── field: str (e.g., "sensitivity_level", "data_type", "risk_level")
 │   ├── operator: ConditionOperator (EQUALS | CONTAINS | GREATER_THAN | IN | NOT_IN)
 │   └── value: Any
 ├── action: PolicyAction
 │   ├── type: ActionType (ALLOW | BLOCK | ANONYMIZE | MASK | HASH | REDACT | REQUIRE_APPROVAL)
 │   └── parameters: dict
+├── regulatory_reference: str | None
 └── enabled: bool
 ```
 
-### 7.8 PolicyDecision (Value Object)
+### 7.8 FirewallVerdict (Entity - Decision Context)
 
 ```
-PolicyDecision
-├── decision_id: DecisionId (UUID)
-├── document_id: DocumentId
-├── overall_decision: FirewallDecision (ALLOW | BLOCK | ALLOW_WITH_PROTECTION)
+FirewallVerdict
+├── verdict_id: VerdictId (UUID)
+├── asset_id: AssetId
+├── execution_id: ExecutionId
+├── overall_decision: FirewallDecision (ALLOW | BLOCK | PROTECT)
 ├── actions_to_apply: list[ResolvedAction]
 ├── policies_evaluated: list[PolicyId]
 ├── policies_triggered: list[PolicyId]
 ├── rationale: list[str]
+├── regulatory_basis: list[str]  # e.g., ["LOPD-GDD Art. 5", "AI Act Art. 13"]
 └── decided_at: datetime (UTC)
 ```
 
-### 7.9 TrustScore (Aggregate Root - Trust Context)
+**FirewallDecision Enum (extensible):**
+
+```
+# MVP
+ALLOW           # Activo seguro, entregable sin modificación
+BLOCK           # Activo demasiado sensible, no se entrega
+PROTECT         # Activo entregable tras aplicar protecciones
+
+# Futuro (el enum los define, el MVP no los implementa)
+ALLOW_LOCAL_ONLY    # Solo modelos locales (Ollama, on-premise)
+ESCALATE            # Requiere aprobación humana
+REQUIRE_DPO         # Requiere aprobación del DPO (LOPD-GDD)
+REQUIRE_CISO        # Requiere aprobación del CISO
+SANDBOX             # Solo en entorno aislado
+EXPIRE              # Acceso temporal con caducidad
+AUDIT_ENHANCED      # Permitido con auditoría reforzada
+```
+
+### 7.9 TrustScore (Entity - Trust Context)
 
 ```
 TrustScore
 ├── score_id: ScoreId (UUID)
-├── document_id: DocumentId
+├── asset_id: AssetId
+├── execution_id: ExecutionId
 ├── overall_score: float (0.0 - 100.0)
 ├── dimensions: list[ScoreDimension]
 │   ├── privacy_score: float (0.0 - 100.0)
@@ -572,40 +754,84 @@ TrustScore
 └── calculated_at: datetime (UTC)
 ```
 
+**ScoringRule Interface:**
+
+```
+ScoringRule (interface)
+├── dimension: str
+├── calculate(analysis_report, risk_assessment, protections_applied) → DimensionScore
+└── explain() → str
+```
+
 ### 7.10 DataPassport (Aggregate Root - Passport Context)
 
 ```
 DataPassport
 ├── passport_id: PassportId (UUID)
-├── document_id: DocumentId
-├── document_hash: SHA256Hash
-├── document_type: FileType
+├── asset_id: AssetId
+├── execution_id: ExecutionId
+├── asset_hash: SHA256Hash
+├── asset_type: FileType
 ├── created_at: datetime (UTC)
 ├── expires_at: datetime (UTC)
 ├── version: int
-├── classification: ClassificationResult
-├── risk_level: RiskLevel (LOW | MEDIUM | HIGH | CRITICAL)
-├── trust_score: TrustScore
+├── sensitivity_level: SensitivityLevel
+├── risk_level: RiskLevel
+├── trust_score_value: float
 ├── policies_applied: list[PolicySummary]
 ├── protections_applied: list[ProtectionSummary]
 ├── authorized_models: list[AuthorizedModel]
 ├── regulatory_compliance: list[RegulatoryFlag]
+├── provenance: AssetProvenance
+│   ├── source_system: str (ej: "upload_api", "integration_salesforce")
+│   ├── source_reference: str (ej: filename, URL, query)
+│   ├── ingested_by: str (user_id o api_key_id)
+│   └── ingested_at: datetime
+├── custody_chain: list[CustodyEntry]
+│   ├── actor: str
+│   ├── action: str ("created" | "accessed" | "re-analyzed")
+│   ├── timestamp: datetime
+│   └── details: dict
+├── score_history: list[ScoreSnapshot]
+│   ├── score: float
+│   ├── dimensions: dict
+│   └── recorded_at: datetime
 ├── history: list[PassportHistoryEntry]
 └── signature: PassportSignature
 ```
 
-### 7.11 AuditEntry (Aggregate Root - Audit Context)
+### 7.11 PipelineExecution (Aggregate Root - Pipeline Context)
+
+```
+PipelineExecution
+├── execution_id: ExecutionId (UUID)
+├── asset_id: AssetId
+├── status: ExecutionStatus (STARTED | ANALYZING | ASSESSING_RISK | DECIDING | PROTECTING | SCORING | GENERATING_PASSPORT | DELIVERING | COMPLETED | FAILED)
+├── started_at: datetime (UTC)
+├── completed_at: datetime (UTC) | None
+├── steps_completed: list[PipelineStep]
+│   ├── step_name: str
+│   ├── started_at: datetime
+│   ├── completed_at: datetime
+│   ├── duration_ms: int
+│   └── status: StepStatus (COMPLETED | FAILED | SKIPPED)
+├── current_step: str | None
+├── error: str | None
+└── duration_ms: int | None
+```
+
+### 7.12 AuditEntry (Aggregate Root - Audit Context)
 
 ```
 AuditEntry
 ├── entry_id: AuditEntryId (UUID)
 ├── timestamp: datetime (UTC)
-├── document_id: DocumentId
+├── asset_id: AssetId | None  # SET NULL si el activo se borra
 ├── event_type: str
 ├── actor: str (system | user_id)
 ├── action: str
 ├── details: dict
-├── pipeline_execution_id: PipelineExecutionId
+├── execution_id: ExecutionId
 ├── component: str
 ├── duration_ms: int
 └── outcome: AuditOutcome (SUCCESS | FAILURE | SKIPPED)
@@ -615,43 +841,44 @@ AuditEntry
 
 ## 8. Casos de Uso
 
-### UC-01: Procesar Documento a través del Firewall
+### UC-01: Procesar Activo a través del Firewall
 
 **Actor:** Sistema externo o usuario  
-**Precondiciones:** Documento en formato .xlsx o .csv  
+**Precondiciones:** Activo en formato .xlsx o .csv  
 **Flujo principal:**
 
-1. El actor envía un documento al endpoint de la API
-2. El sistema valida el formato y tamaño del archivo
-3. El sistema ingesta el documento y genera un `RawDocument`
-4. El sistema inspecciona el schema del documento
-5. El sistema ejecuta la detección de datos sensibles
-6. El sistema clasifica el contenido
-7. El sistema evalúa las políticas aplicables
+1. El actor envía un activo al endpoint de la API
+2. El sistema crea una PipelineExecution
+3. El sistema valida el formato y tamaño del archivo
+4. El sistema ingesta el activo y genera un `InformationAsset`
+5. El sistema ejecuta el Analysis Engine (schema + detección + clasificación)
+6. El sistema ejecuta el Risk Assessment
+7. El sistema evalúa las políticas aplicables (Decision Engine)
 8. Si la decisión es BLOCK → devuelve respuesta de bloqueo con motivos
-9. Si la decisión es ALLOW_WITH_PROTECTION → ejecuta protecciones
+9. Si la decisión es PROTECT → ejecuta protecciones
 10. El sistema calcula el Trust Score
 11. El sistema genera el Data Passport
 12. El sistema produce el JSON seguro
 13. El sistema registra todo en el audit trail
+14. El sistema marca la PipelineExecution como COMPLETED
 
-**Flujo alternativo - Documento inválido:**  
-2a. El formato no es soportado → devuelve error 422 con motivo  
-2b. El tamaño excede el límite → devuelve error 413
+**Flujo alternativo - Activo inválido:**  
+3a. El formato no es soportado → devuelve error 422 con motivo  
+3b. El tamaño excede el límite → devuelve error 413
 
-**Flujo alternativo - Documento bloqueado:**  
-8a. La política bloquea el documento → devuelve respuesta con motivos y hallazgos
+**Flujo alternativo - Activo bloqueado:**  
+8a. La política bloquea el activo → devuelve respuesta con motivos, hallazgos y base regulatoria
 
-**Postcondiciones:** Data Passport generado, audit trail completo, JSON seguro disponible (o documento bloqueado con justificación)
+**Postcondiciones:** Data Passport generado, audit trail completo, JSON seguro disponible (o activo bloqueado con justificación), PipelineExecution en estado final
 
 ### UC-02: Consultar Data Passport
 
 **Actor:** Usuario o sistema  
-**Precondiciones:** Documento previamente procesado  
+**Precondiciones:** Activo previamente procesado  
 **Flujo principal:**
 
-1. El actor solicita el Passport por document_id o passport_id
-2. El sistema recupera el Passport con su historial
+1. El actor solicita el Passport por asset_id o passport_id
+2. El sistema recupera el Passport con provenance, custody_chain y score_history
 3. El sistema verifica que el Passport no ha expirado
 4. El sistema devuelve el Passport completo
 
@@ -661,7 +888,7 @@ AuditEntry
 **Precondiciones:** Permisos de administración  
 **Flujo principal:**
 
-1. El administrador define condiciones y acciones
+1. El administrador define condiciones, acciones y referencia normativa opcional
 2. El sistema valida la coherencia de la política
 3. El sistema persiste la política versionada
 4. El sistema emite evento `PolicyCreated`
@@ -672,17 +899,17 @@ AuditEntry
 **Precondiciones:** Permisos de auditoría  
 **Flujo principal:**
 
-1. El actor define filtros (fecha, documento, tipo de evento)
+1. El actor define filtros (fecha, activo, tipo de evento, execution_id)
 2. El sistema recupera las entradas de auditoría
 3. El sistema devuelve los registros paginados
 
 ### UC-05: Obtener Trust Score
 
 **Actor:** Sistema o usuario  
-**Precondiciones:** Documento procesado  
+**Precondiciones:** Activo procesado  
 **Flujo principal:**
 
-1. El actor solicita el Trust Score por document_id
+1. El actor solicita el Trust Score por asset_id
 2. El sistema devuelve la puntuación con desglose por dimensiones y explicación
 
 ---
@@ -699,46 +926,46 @@ AuditEntry
                                     │
                                     ▼
                     ┌───────────────────────────────┐
-                    │   1. DOCUMENT INGESTION        │
+                    │   0. PIPELINE EXECUTION        │
+                    │      Create & Track            │
+                    │   Emit: PipelineStarted         │
+                    └───────────────┬───────────────┘
+                                    │
+                                    ▼
+                    ┌───────────────────────────────┐
+                    │   1. ASSET INGESTION           │
                     │                                │
                     │   - Validar formato y tamaño   │
                     │   - Calcular hash SHA-256      │
                     │   - Extraer contenido tabular  │
-                    │   - Generar RawDocument         │
+                    │   - Generar InformationAsset   │
                     │                                │
-                    │   Emit: DocumentIngested        │
+                    │   Emit: AssetIngested           │
                     └───────────────┬───────────────┘
                                     │
                                     ▼
                     ┌───────────────────────────────┐
-                    │   2. SCHEMA INSPECTION         │
+                    │   2. ANALYSIS                   │
                     │                                │
+                    │   2a. Schema Inspection         │
                     │   - Analizar columnas           │
-                    │   - Inferir tipos de datos      │
+                    │   - Inferir tipos               │
                     │   - Calcular estadísticas       │
-                    │   - Detectar patrones           │
                     │                                │
-                    │   Emit: SchemaInspected         │
-                    └───────────────┬───────────────┘
-                                    │
-                                    ▼
-                    ┌───────────────────────────────┐
-                    │   3. SENSITIVE DATA DETECTION   │
-                    │                                │
-                    │   Pipeline de detectores:       │
+                    │   2b. Sensitive Data Detection   │
                     │   ┌─────────────────────────┐  │
                     │   │ Regex Detector           │  │
-                    │   │ (DNI, email, phone...)   │  │
+                    │   │ (DNI, NIE, email, phone) │  │
                     │   └──────────┬──────────────┘  │
                     │              ▼                  │
                     │   ┌─────────────────────────┐  │
                     │   │ Validator Detector       │  │
-                    │   │ (IBAN, credit card...)   │  │
+                    │   │ (IBAN, credit card)      │  │
                     │   └──────────┬──────────────┘  │
                     │              ▼                  │
                     │   ┌─────────────────────────┐  │
                     │   │ Pattern Detector         │  │
-                    │   │ (API keys, tokens...)    │  │
+                    │   │ (API keys, tokens)       │  │
                     │   └──────────┬──────────────┘  │
                     │              ▼                  │
                     │   ┌─────────────────────────┐  │
@@ -746,30 +973,38 @@ AuditEntry
                     │   │ (nombres, direcciones)   │  │
                     │   └─────────────────────────┘  │
                     │                                │
-                    │   Emit: SensitiveDataDetected   │
-                    └───────────────┬───────────────┘
-                                    │
-                                    ▼
-                    ┌───────────────────────────────┐
-                    │   4. CONTENT CLASSIFICATION     │
-                    │                                │
+                    │   2c. Content Classification    │
                     │   - Clasificar por negocio      │
                     │   - Asignar nivel sensibilidad  │
                     │   - Identificar flags regulat.  │
+                    │   - LOPD-GDD: categorías esp.   │
                     │                                │
-                    │   Emit: ContentClassified       │
+                    │   Emit: AssetAnalyzed           │
                     └───────────────┬───────────────┘
                                     │
                                     ▼
                     ┌───────────────────────────────┐
-                    │   5. POLICY EVALUATION          │
+                    │   3. RISK ASSESSMENT            │
+                    │                                │
+                    │   - Evaluar factores de riesgo  │
+                    │   - Calcular riesgos regulat.  │
+                    │   - Determinar si requiere DPIA │
+                    │   - Cuantificar riesgo global   │
+                    │                                │
+                    │   Emit: RiskAssessed            │
+                    └───────────────┬───────────────┘
+                                    │
+                                    ▼
+                    ┌───────────────────────────────┐
+                    │   4. DECISION (Policy Eval.)    │
                     │                                │
                     │   - Cargar políticas activas    │
-                    │   - Evaluar condiciones          │
+                    │   - Evaluar contra análisis     │
+                    │   - Evaluar contra riesgo       │
                     │   - Resolver conflictos          │
-                    │   - Generar PolicyDecision       │
+                    │   - Emitir FirewallVerdict      │
                     │                                │
-                    │   Emit: PolicyEvaluated          │
+                    │   Emit: VerdictIssued            │
                     └───────────────┬───────────────┘
                                     │
                           ┌─────────┴─────────┐
@@ -781,20 +1016,20 @@ AuditEntry
                           │                   │
                           ▼                   ▼
                     ┌───────────┐  ┌───────────────────────┐
-                    │ Return    │  │  6. PROTECTION         │
+                    │ Return    │  │  5. PROTECTION         │
                     │ Blocked   │  │                        │
                     │ Response  │  │  - Aplicar estrategias │
                     │ + Reasons │  │  - Anonimizar          │
-                    └─────┬─────┘  │  - Enmascarar          │
-                          │        │  - Hashear              │
+                    │ + Regulat.│  │  - Enmascarar          │
+                    └─────┬─────┘  │  - Hashear              │
                           │        │  - Redactar             │
                           │        │                        │
-                          │        │  Emit: DocumentProtected│
+                          │        │  Emit: AssetProtected   │
                           │        └───────────┬───────────┘
                           │                    │
                           │                    ▼
                           │        ┌───────────────────────┐
-                          │        │  7. TRUST SCORE        │
+                          │        │  6. TRUST SCORE        │
                           │        │                        │
                           │        │  Calcular dimensiones: │
                           │        │  - Privacy Score        │
@@ -809,12 +1044,14 @@ AuditEntry
                           │                    │
                           │                    ▼
                           │        ┌───────────────────────┐
-                          │        │  8. DATA PASSPORT      │
+                          │        │  7. DATA PASSPORT      │
                           │        │                        │
-                          │        │  Generar pasaporte con: │
                           │        │  - Todos los resultados │
-                          │        │  - Hash del documento   │
-                          │        │  - Firma digital        │
+                          │        │  - Hash del activo      │
+                          │        │  - Provenance           │
+                          │        │  - Custody chain        │
+                          │        │  - Score history        │
+                          │        │  - Firma                │
                           │        │  - Fecha de caducidad   │
                           │        │                        │
                           │        │  Emit: PassportGenerated│
@@ -822,21 +1059,30 @@ AuditEntry
                           │                    │
                           │                    ▼
                           │        ┌───────────────────────┐
-                          │        │  9. SECURE DELIVERY    │
+                          │        │  8. SECURE DELIVERY    │
                           │        │                        │
                           │        │  - Producir JSON seguro │
                           │        │  - Adjuntar Passport    │
                           │        │  - Adjuntar Trust Score │
                           │        │                        │
-                          │        │  Emit: DocumentDelivered│
+                          │        │  Emit: AssetDelivered   │
                           │        └───────────┬───────────┘
                           │                    │
                           ▼                    ▼
                     ┌──────────────────────────────────┐
-                    │         10. AUDIT TRAIL           │
+                    │        9. AUDIT TRAIL              │
                     │                                   │
-                    │  (Registra TODOS los eventos      │
-                    │   de los pasos 1-9)               │
+                    │  (Registra TODOS los eventos       │
+                    │   de los pasos 0-8)                │
+                    │  (Inmutable: ON DELETE SET NULL)   │
+                    └──────────────────────────────────┘
+                                    │
+                                    ▼
+                    ┌──────────────────────────────────┐
+                    │  10. PIPELINE EXECUTION UPDATE    │
+                    │      Mark COMPLETED or FAILED     │
+                    │                                   │
+                    │  Emit: PipelineCompleted / Failed  │
                     └──────────────────────────────────┘
 ```
 
@@ -844,11 +1090,11 @@ AuditEntry
 
 | Paso | Tiempo objetivo |
 |---|---|
-| Ingestion | < 500ms (archivo < 10MB) |
-| Schema Inspection | < 200ms |
-| Sensitive Data Detection | < 2s (< 100K celdas) |
-| Content Classification | < 500ms |
-| Policy Evaluation | < 100ms |
+| Pipeline Execution Setup | < 10ms |
+| Asset Ingestion | < 500ms (archivo < 10MB) |
+| Analysis (Schema + Detection + Classification) | < 3s (< 100K celdas) |
+| Risk Assessment | < 200ms |
+| Decision (Policy Evaluation) | < 100ms |
 | Protection | < 1s |
 | Trust Score | < 100ms |
 | Passport Generation | < 100ms |
@@ -867,18 +1113,20 @@ Los eventos de dominio son la columna vertebral de la comunicación entre bounde
 
 | Evento | Productor | Consumidores | Payload principal |
 |---|---|---|---|
-| `DocumentIngested` | Ingestion Service | Schema Inspector, Audit | document_id, file_type, file_hash, row_count |
-| `SchemaInspected` | Schema Inspector | Detector, Classifier, Audit | document_id, column_count, inferred_types |
-| `SensitiveDataDetected` | Detector | Classifier, Policy Engine, Audit | document_id, findings_count, categories |
-| `ContentClassified` | Classifier | Policy Engine, Audit | document_id, sensitivity_level, categories |
-| `PolicyEvaluated` | Policy Engine | Protection Engine, Audit | document_id, decision, actions_count |
-| `DocumentProtected` | Protection Engine | Trust Score, Passport, Audit | document_id, protections_applied |
-| `DocumentBlocked` | Policy Engine | Passport, Audit, Delivery | document_id, reasons, policies_triggered |
-| `TrustScoreCalculated` | Trust Score | Passport, Delivery, Audit | document_id, overall_score, dimensions |
-| `PassportGenerated` | Passport Generator | Delivery, Audit | document_id, passport_id, version |
-| `DocumentDelivered` | Delivery Service | Audit | document_id, passport_id, delivery_target |
+| `PipelineStarted` | Pipeline Execution | Audit | execution_id, asset_id |
+| `AssetIngested` | Ingestion Service | Analysis Engine, Audit | asset_id, file_type, file_hash, row_count |
+| `AssetAnalyzed` | Analysis Engine | Risk Assessment, Audit | asset_id, findings_count, sensitivity_level, categories |
+| `RiskAssessed` | Risk Assessment | Decision Engine, Audit | asset_id, overall_risk, risk_factors, requires_dpia |
+| `VerdictIssued` | Decision Engine | Protection Engine, Audit | asset_id, decision, actions_count, rationale |
+| `AssetBlocked` | Decision Engine | Passport, Audit, Delivery | asset_id, reasons, policies_triggered, regulatory_basis |
+| `AssetProtected` | Protection Engine | Trust Score, Passport, Audit | asset_id, protections_applied |
+| `TrustScoreCalculated` | Trust Score | Passport, Delivery, Audit | asset_id, overall_score, dimensions |
+| `PassportGenerated` | Passport Generator | Delivery, Audit | asset_id, passport_id, version |
+| `AssetDelivered` | Delivery Service | Audit | asset_id, passport_id, delivery_target |
 | `PolicyCreated` | Policy Engine | Audit | policy_id, name, rules_count |
 | `PolicyUpdated` | Policy Engine | Audit | policy_id, version, changes |
+| `PipelineCompleted` | Pipeline Execution | Audit | execution_id, duration_ms, status |
+| `PipelineFailed` | Pipeline Execution | Audit | execution_id, error, failed_step |
 | `AuditEntryCreated` | Audit Service | (terminal) | entry_id, event_type |
 
 #### Estructura Base de un Evento
@@ -923,12 +1171,14 @@ Para el MVP se usará un event bus síncrono in-process. Esto simplifica el depl
 
 ### Esquema PostgreSQL
 
-#### Tabla: `documents`
+#### Tabla: `information_assets`
 
 ```sql
-CREATE TABLE documents (
+CREATE TABLE information_assets (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     file_name       VARCHAR(500) NOT NULL,
+    source_type     VARCHAR(20) NOT NULL DEFAULT 'FILE' CHECK (source_type IN ('FILE', 'API', 'STREAM', 'QUERY')),
+    content_type    VARCHAR(20) NOT NULL DEFAULT 'TABULAR' CHECK (content_type IN ('TABULAR', 'TEXT', 'STRUCTURED', 'BINARY')),
     file_type       VARCHAR(10) NOT NULL CHECK (file_type IN ('XLSX', 'CSV')),
     file_hash       VARCHAR(64) NOT NULL,
     file_size_bytes BIGINT NOT NULL,
@@ -942,9 +1192,10 @@ CREATE TABLE documents (
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_documents_status ON documents(status);
-CREATE INDEX idx_documents_file_hash ON documents(file_hash);
-CREATE INDEX idx_documents_ingested_at ON documents(ingested_at);
+CREATE INDEX idx_assets_status ON information_assets(status);
+CREATE INDEX idx_assets_file_hash ON information_assets(file_hash);
+CREATE INDEX idx_assets_ingested_at ON information_assets(ingested_at);
+CREATE INDEX idx_assets_source_type ON information_assets(source_type);
 ```
 
 #### Tabla: `column_definitions`
@@ -952,7 +1203,7 @@ CREATE INDEX idx_documents_ingested_at ON documents(ingested_at);
 ```sql
 CREATE TABLE column_definitions (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    document_id     UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    asset_id        UUID NOT NULL REFERENCES information_assets(id) ON DELETE CASCADE,
     column_index    INTEGER NOT NULL,
     column_name     VARCHAR(500) NOT NULL,
     inferred_type   VARCHAR(20) NOT NULL,
@@ -960,27 +1211,55 @@ CREATE TABLE column_definitions (
     unique_count    INTEGER DEFAULT 0,
     patterns        JSONB DEFAULT '[]',
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(document_id, column_index)
+    UNIQUE(asset_id, column_index)
 );
 
-CREATE INDEX idx_column_definitions_document ON column_definitions(document_id);
+CREATE INDEX idx_column_definitions_asset ON column_definitions(asset_id);
 ```
 
-#### Tabla: `detection_reports`
+#### Tabla: `pipeline_executions`
 
 ```sql
-CREATE TABLE detection_reports (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    document_id         UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    total_findings      INTEGER NOT NULL DEFAULT 0,
-    findings_by_category JSONB NOT NULL DEFAULT '{}',
-    findings_by_type    JSONB NOT NULL DEFAULT '{}',
-    detectors_used      JSONB NOT NULL DEFAULT '[]',
-    detection_duration_ms INTEGER,
-    risk_summary        JSONB,
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(document_id)
+CREATE TABLE pipeline_executions (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    asset_id        UUID NOT NULL REFERENCES information_assets(id) ON DELETE CASCADE,
+    status          VARCHAR(30) NOT NULL DEFAULT 'STARTED',
+    current_step    VARCHAR(50),
+    steps_completed JSONB NOT NULL DEFAULT '[]',
+    error           TEXT,
+    started_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at    TIMESTAMPTZ,
+    duration_ms     INTEGER
 );
+
+CREATE INDEX idx_pipeline_exec_asset ON pipeline_executions(asset_id);
+CREATE INDEX idx_pipeline_exec_status ON pipeline_executions(status);
+CREATE INDEX idx_pipeline_exec_started ON pipeline_executions(started_at);
+```
+
+#### Tabla: `analysis_reports`
+
+```sql
+CREATE TABLE analysis_reports (
+    id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    asset_id                UUID NOT NULL REFERENCES information_assets(id) ON DELETE CASCADE,
+    execution_id            UUID NOT NULL REFERENCES pipeline_executions(id) ON DELETE CASCADE,
+    schema_profile          JSONB NOT NULL DEFAULT '{}',
+    total_findings          INTEGER NOT NULL DEFAULT 0,
+    findings_by_category    JSONB NOT NULL DEFAULT '{}',
+    findings_by_type        JSONB NOT NULL DEFAULT '{}',
+    detectors_used          JSONB NOT NULL DEFAULT '[]',
+    detection_duration_ms   INTEGER,
+    sensitivity_level       VARCHAR(20) NOT NULL,
+    business_categories     JSONB NOT NULL DEFAULT '[]',
+    regulatory_flags        JSONB NOT NULL DEFAULT '[]',
+    classification_rationale TEXT,
+    risk_summary            JSONB,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(execution_id)
+);
+
+CREATE INDEX idx_analysis_asset ON analysis_reports(asset_id);
 ```
 
 #### Tabla: `sensitive_data_findings`
@@ -988,8 +1267,8 @@ CREATE TABLE detection_reports (
 ```sql
 CREATE TABLE sensitive_data_findings (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    report_id       UUID NOT NULL REFERENCES detection_reports(id) ON DELETE CASCADE,
-    document_id     UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    report_id       UUID NOT NULL REFERENCES analysis_reports(id) ON DELETE CASCADE,
+    asset_id        UUID NOT NULL REFERENCES information_assets(id) ON DELETE CASCADE,
     column_index    INTEGER NOT NULL,
     column_name     VARCHAR(500) NOT NULL,
     data_type       VARCHAR(50) NOT NULL,
@@ -999,107 +1278,127 @@ CREATE TABLE sensitive_data_findings (
     sample_match    VARCHAR(200),
     occurrence_count INTEGER NOT NULL DEFAULT 1,
     row_indices     JSONB DEFAULT '[]',
+    lopd_category   VARCHAR(30),
     detected_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX idx_findings_report ON sensitive_data_findings(report_id);
-CREATE INDEX idx_findings_document ON sensitive_data_findings(document_id);
+CREATE INDEX idx_findings_asset ON sensitive_data_findings(asset_id);
 CREATE INDEX idx_findings_category ON sensitive_data_findings(category);
 CREATE INDEX idx_findings_data_type ON sensitive_data_findings(data_type);
 ```
 
-#### Tabla: `classification_results`
+#### Tabla: `risk_assessments`
 
 ```sql
-CREATE TABLE classification_results (
-    id                   UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    document_id          UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    sensitivity_level    VARCHAR(20) NOT NULL,
-    business_categories  JSONB NOT NULL DEFAULT '[]',
-    column_classifications JSONB NOT NULL DEFAULT '[]',
-    regulatory_flags     JSONB NOT NULL DEFAULT '[]',
-    classification_rationale TEXT,
-    classified_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(document_id)
+CREATE TABLE risk_assessments (
+    id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    asset_id                UUID NOT NULL REFERENCES information_assets(id) ON DELETE CASCADE,
+    execution_id            UUID NOT NULL REFERENCES pipeline_executions(id) ON DELETE CASCADE,
+    overall_risk            VARCHAR(20) NOT NULL,
+    risk_factors            JSONB NOT NULL DEFAULT '[]',
+    regulatory_risks        JSONB NOT NULL DEFAULT '[]',
+    requires_dpia           BOOLEAN NOT NULL DEFAULT FALSE,
+    assessment_rationale    TEXT,
+    assessed_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(execution_id)
 );
+
+CREATE INDEX idx_risk_asset ON risk_assessments(asset_id);
+CREATE INDEX idx_risk_level ON risk_assessments(overall_risk);
 ```
 
 #### Tabla: `policies`
 
 ```sql
 CREATE TABLE policies (
-    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    name        VARCHAR(200) NOT NULL UNIQUE,
-    description TEXT,
-    priority    INTEGER NOT NULL DEFAULT 0,
-    enabled     BOOLEAN NOT NULL DEFAULT TRUE,
-    rules       JSONB NOT NULL DEFAULT '[]',
-    version     INTEGER NOT NULL DEFAULT 1,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name                VARCHAR(200) NOT NULL UNIQUE,
+    description         TEXT,
+    priority            INTEGER NOT NULL DEFAULT 0,
+    enabled             BOOLEAN NOT NULL DEFAULT TRUE,
+    rules               JSONB NOT NULL DEFAULT '[]',
+    regulatory_reference VARCHAR(500),
+    version             INTEGER NOT NULL DEFAULT 1,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX idx_policies_enabled ON policies(enabled);
 CREATE INDEX idx_policies_priority ON policies(priority);
 ```
 
-#### Tabla: `policy_decisions`
+#### Tabla: `firewall_verdicts`
 
 ```sql
-CREATE TABLE policy_decisions (
+CREATE TABLE firewall_verdicts (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    document_id         UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    asset_id            UUID NOT NULL REFERENCES information_assets(id) ON DELETE CASCADE,
+    execution_id        UUID NOT NULL REFERENCES pipeline_executions(id) ON DELETE CASCADE,
     overall_decision    VARCHAR(30) NOT NULL,
     actions_to_apply    JSONB NOT NULL DEFAULT '[]',
     policies_evaluated  JSONB NOT NULL DEFAULT '[]',
     policies_triggered  JSONB NOT NULL DEFAULT '[]',
     rationale           JSONB NOT NULL DEFAULT '[]',
+    regulatory_basis    JSONB NOT NULL DEFAULT '[]',
     decided_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(document_id)
+    UNIQUE(execution_id)
 );
+
+CREATE INDEX idx_verdicts_asset ON firewall_verdicts(asset_id);
+CREATE INDEX idx_verdicts_decision ON firewall_verdicts(overall_decision);
 ```
 
 #### Tabla: `trust_scores`
 
 ```sql
 CREATE TABLE trust_scores (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    document_id         UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    overall_score       FLOAT NOT NULL CHECK (overall_score >= 0.0 AND overall_score <= 100.0),
-    privacy_score       FLOAT NOT NULL,
-    security_score      FLOAT NOT NULL,
-    compliance_score    FLOAT NOT NULL,
-    business_sensitivity_score FLOAT NOT NULL,
-    ai_readiness_score  FLOAT NOT NULL,
-    data_quality_score  FLOAT NOT NULL,
-    weights             JSONB NOT NULL DEFAULT '{}',
-    calculation_details JSONB NOT NULL DEFAULT '[]',
-    recommendation      VARCHAR(20) NOT NULL,
-    calculated_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE(document_id)
+    id                          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    asset_id                    UUID NOT NULL REFERENCES information_assets(id) ON DELETE CASCADE,
+    execution_id                UUID NOT NULL REFERENCES pipeline_executions(id) ON DELETE CASCADE,
+    overall_score               FLOAT NOT NULL CHECK (overall_score >= 0.0 AND overall_score <= 100.0),
+    privacy_score               FLOAT NOT NULL,
+    security_score              FLOAT NOT NULL,
+    compliance_score            FLOAT NOT NULL,
+    business_sensitivity_score  FLOAT NOT NULL,
+    ai_readiness_score          FLOAT NOT NULL,
+    data_quality_score          FLOAT NOT NULL,
+    weights                     JSONB NOT NULL DEFAULT '{}',
+    calculation_details         JSONB NOT NULL DEFAULT '[]',
+    recommendation              VARCHAR(20) NOT NULL,
+    calculated_at               TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(execution_id)
 );
+
+CREATE INDEX idx_scores_asset ON trust_scores(asset_id);
 ```
 
 #### Tabla: `data_passports`
 
 ```sql
 CREATE TABLE data_passports (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    document_id         UUID NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-    document_hash       VARCHAR(64) NOT NULL,
-    document_type       VARCHAR(10) NOT NULL,
-    version             INTEGER NOT NULL DEFAULT 1,
-    risk_level          VARCHAR(20) NOT NULL,
-    policies_applied    JSONB NOT NULL DEFAULT '[]',
-    protections_applied JSONB NOT NULL DEFAULT '[]',
-    authorized_models   JSONB NOT NULL DEFAULT '[]',
-    regulatory_compliance JSONB NOT NULL DEFAULT '[]',
-    signature           VARCHAR(500),
-    expires_at          TIMESTAMPTZ NOT NULL,
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    asset_id                UUID NOT NULL REFERENCES information_assets(id) ON DELETE CASCADE,
+    execution_id            UUID NOT NULL REFERENCES pipeline_executions(id) ON DELETE CASCADE,
+    asset_hash              VARCHAR(64) NOT NULL,
+    asset_type              VARCHAR(10) NOT NULL,
+    version                 INTEGER NOT NULL DEFAULT 1,
+    sensitivity_level       VARCHAR(20) NOT NULL,
+    risk_level              VARCHAR(20) NOT NULL,
+    trust_score_value       FLOAT NOT NULL,
+    policies_applied        JSONB NOT NULL DEFAULT '[]',
+    protections_applied     JSONB NOT NULL DEFAULT '[]',
+    authorized_models       JSONB NOT NULL DEFAULT '[]',
+    regulatory_compliance   JSONB NOT NULL DEFAULT '[]',
+    provenance              JSONB NOT NULL DEFAULT '{}',
+    custody_chain           JSONB NOT NULL DEFAULT '[]',
+    score_history           JSONB NOT NULL DEFAULT '[]',
+    signature               VARCHAR(500),
+    expires_at              TIMESTAMPTZ NOT NULL,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_passports_document ON data_passports(document_id);
+CREATE INDEX idx_passports_asset ON data_passports(asset_id);
 CREATE INDEX idx_passports_expires ON data_passports(expires_at);
 ```
 
@@ -1123,8 +1422,8 @@ CREATE INDEX idx_passport_history_passport ON passport_history(passport_id);
 ```sql
 CREATE TABLE audit_entries (
     id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    document_id             UUID REFERENCES documents(id),
-    pipeline_execution_id   UUID,
+    asset_id                UUID REFERENCES information_assets(id) ON DELETE SET NULL,
+    execution_id            UUID REFERENCES pipeline_executions(id) ON DELETE SET NULL,
     event_type              VARCHAR(100) NOT NULL,
     actor                   VARCHAR(200) NOT NULL DEFAULT 'system',
     action                  VARCHAR(200) NOT NULL,
@@ -1135,19 +1434,21 @@ CREATE TABLE audit_entries (
     created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE INDEX idx_audit_document ON audit_entries(document_id);
+CREATE INDEX idx_audit_asset ON audit_entries(asset_id);
 CREATE INDEX idx_audit_event_type ON audit_entries(event_type);
-CREATE INDEX idx_audit_pipeline ON audit_entries(pipeline_execution_id);
+CREATE INDEX idx_audit_execution ON audit_entries(execution_id);
 CREATE INDEX idx_audit_created_at ON audit_entries(created_at);
 CREATE INDEX idx_audit_component ON audit_entries(component);
 ```
+
+**Nota sobre inmutabilidad de auditoría:** Las FK en `audit_entries` usan `ON DELETE SET NULL` (no `CASCADE`). Si un activo se elimina (ej: derecho al olvido RGPD), los registros de auditoría permanecen con `asset_id = NULL`, conservando el `execution_id` y los `details` para trazabilidad.
 
 ### Redis (Cache y Estado Transitorio)
 
 | Key Pattern | Tipo | TTL | Uso |
 |---|---|---|---|
 | `pipeline:{execution_id}:status` | Hash | 1h | Estado actual del pipeline |
-| `document:{document_id}:cache` | String (JSON) | 15min | Cache de resultados recientes |
+| `asset:{asset_id}:cache` | String (JSON) | 15min | Cache de resultados recientes |
 | `policy:active_set` | Set | 5min | Cache de políticas activas |
 | `detector:stats:{date}` | Hash | 24h | Estadísticas de detección diarias |
 
@@ -1177,41 +1478,56 @@ zieros-data-firewall/
 │       │   │
 │       │   ├── ingestion/                   # Bounded Context: Ingestion
 │       │   │   ├── __init__.py
-│       │   │   ├── entities.py              # RawDocument, ColumnDefinition
-│       │   │   ├── value_objects.py          # FileType, DocumentStatus, SHA256Hash
-│       │   │   ├── events.py                # DocumentIngested
-│       │   │   ├── repository.py            # DocumentRepository interface
+│       │   │   ├── entities.py              # InformationAsset, ColumnDefinition
+│       │   │   ├── value_objects.py          # FileType, AssetStatus, SHA256Hash, SourceType, ContentType
+│       │   │   ├── events.py                # AssetIngested
+│       │   │   ├── repository.py            # AssetRepository interface
 │       │   │   ├── services.py              # IngestionDomainService
 │       │   │   └── exceptions.py            # UnsupportedFileType, FileTooLarge
 │       │   │
-│       │   ├── inspection/                  # Bounded Context: Inspection
+│       │   ├── analysis/                    # Bounded Context: Analysis (schema + detection + classification)
 │       │   │   ├── __init__.py
-│       │   │   ├── entities.py              # DetectionReport, SensitiveDataFinding
-│       │   │   ├── value_objects.py          # SensitiveDataType, SensitiveCategory, Confidence
-│       │   │   ├── events.py                # SchemaInspected, SensitiveDataDetected
+│       │   │   ├── entities.py              # AnalysisReport, SensitiveDataFinding
+│       │   │   ├── value_objects.py          # SensitiveDataType, SensitiveCategory, Confidence, SensitivityLevel, BusinessCategory, RegulatoryFlag, LOPDCategory
+│       │   │   ├── events.py                # AssetAnalyzed
 │       │   │   ├── detector.py              # Detector interface (port)
-│       │   │   ├── repository.py            # DetectionReportRepository interface
-│       │   │   └── services.py              # InspectionDomainService
-│       │   │
-│       │   ├── classification/              # Bounded Context: Classification
-│       │   │   ├── __init__.py
-│       │   │   ├── entities.py              # ClassificationResult
-│       │   │   ├── value_objects.py          # SensitivityLevel, BusinessCategory, RegulatoryFlag
-│       │   │   ├── events.py                # ContentClassified
 │       │   │   ├── classifier.py            # Classifier interface (port)
-│       │   │   ├── repository.py            # ClassificationRepository interface
-│       │   │   └── services.py              # ClassificationDomainService
+│       │   │   ├── repository.py            # AnalysisReportRepository interface
+│       │   │   └── services.py              # AnalysisDomainService
 │       │   │
-│       │   ├── governance/                  # Bounded Context: Governance (Policy + Protection)
+│       │   ├── risk_assessment/             # Bounded Context: Risk Assessment
 │       │   │   ├── __init__.py
-│       │   │   ├── entities.py              # Policy, PolicyRule, PolicyDecision
-│       │   │   ├── value_objects.py          # PolicyCondition, PolicyAction, FirewallDecision
-│       │   │   ├── events.py                # PolicyEvaluated, DocumentProtected, DocumentBlocked
-│       │   │   ├── protection_strategy.py   # ProtectionStrategy interface (port)
-│       │   │   ├── repository.py            # PolicyRepository interface
-│       │   │   └── services.py              # PolicyDomainService, ProtectionDomainService
+│       │   │   ├── entities.py              # RiskAssessment, RiskFactor, RegulatoryRisk
+│       │   │   ├── value_objects.py          # RiskLevel
+│       │   │   ├── events.py                # RiskAssessed
+│       │   │   ├── repository.py            # RiskAssessmentRepository interface
+│       │   │   └── services.py              # RiskAssessmentDomainService
 │       │   │
-│       │   ├── trust/                       # Bounded Context: Trust
+│       │   ├── policy/                      # Bounded Context: Policy
+│       │   │   ├── __init__.py
+│       │   │   ├── entities.py              # Policy, PolicyRule
+│       │   │   ├── value_objects.py          # PolicyCondition, PolicyAction, ActionType, ConditionOperator
+│       │   │   ├── events.py                # PolicyCreated, PolicyUpdated
+│       │   │   ├── repository.py            # PolicyRepository interface
+│       │   │   └── services.py              # PolicyDomainService
+│       │   │
+│       │   ├── decision/                    # Bounded Context: Decision
+│       │   │   ├── __init__.py
+│       │   │   ├── entities.py              # FirewallVerdict
+│       │   │   ├── value_objects.py          # FirewallDecision, ResolvedAction
+│       │   │   ├── events.py                # VerdictIssued, AssetBlocked
+│       │   │   ├── repository.py            # VerdictRepository interface
+│       │   │   └── services.py              # DecisionDomainService
+│       │   │
+│       │   ├── protection/                  # Bounded Context: Protection
+│       │   │   ├── __init__.py
+│       │   │   ├── entities.py              # ProtectedAsset
+│       │   │   ├── value_objects.py          # ProtectionType
+│       │   │   ├── events.py                # AssetProtected
+│       │   │   ├── protection_strategy.py   # ProtectionStrategy interface (port)
+│       │   │   └── services.py              # ProtectionDomainService
+│       │   │
+│       │   ├── trust/                       # Bounded Context: Trust Scoring
 │       │   │   ├── __init__.py
 │       │   │   ├── entities.py              # TrustScore, ScoreDimension
 │       │   │   ├── value_objects.py          # ScoreWeight, ScoreRecommendation
@@ -1223,18 +1539,26 @@ zieros-data-firewall/
 │       │   ├── passport/                    # Bounded Context: Passport
 │       │   │   ├── __init__.py
 │       │   │   ├── entities.py              # DataPassport, PassportHistoryEntry
-│       │   │   ├── value_objects.py          # PassportSignature, RiskLevel
+│       │   │   ├── value_objects.py          # PassportSignature, RiskLevel, AssetProvenance, CustodyEntry, ScoreSnapshot
 │       │   │   ├── events.py                # PassportGenerated
 │       │   │   ├── repository.py            # PassportRepository interface
 │       │   │   └── services.py              # PassportDomainService
 │       │   │
-│       │   └── audit/                       # Bounded Context: Audit
+│       │   ├── audit/                       # Bounded Context: Audit (transversal)
+│       │   │   ├── __init__.py
+│       │   │   ├── entities.py              # AuditEntry
+│       │   │   ├── value_objects.py          # AuditOutcome
+│       │   │   ├── events.py                # AuditEntryCreated
+│       │   │   ├── repository.py            # AuditRepository interface
+│       │   │   └── services.py              # AuditDomainService
+│       │   │
+│       │   └── pipeline/                    # Bounded Context: Pipeline Execution (orquestación)
 │       │       ├── __init__.py
-│       │       ├── entities.py              # AuditEntry
-│       │       ├── value_objects.py          # AuditOutcome
-│       │       ├── events.py                # AuditEntryCreated
-│       │       ├── repository.py            # AuditRepository interface
-│       │       └── services.py              # AuditDomainService
+│       │       ├── entities.py              # PipelineExecution, PipelineStep
+│       │       ├── value_objects.py          # ExecutionStatus, StepStatus
+│       │       ├── events.py                # PipelineStarted, PipelineCompleted, PipelineFailed
+│       │       ├── repository.py            # PipelineExecutionRepository interface
+│       │       └── services.py              # PipelineOrchestrationService
 │       │
 │       ├── application/                     # CAPA DE APLICACIÓN (use cases)
 │       │   ├── __init__.py
@@ -1247,7 +1571,7 @@ zieros-data-firewall/
 │       │   │
 │       │   ├── use_cases/                   # Casos de uso
 │       │   │   ├── __init__.py
-│       │   │   ├── analyze_document.py      # UC-01: Pipeline completo
+│       │   │   ├── analyze_asset.py         # UC-01: Pipeline completo
 │       │   │   ├── get_passport.py          # UC-02: Consultar Passport
 │       │   │   ├── manage_policy.py         # UC-03: CRUD de políticas
 │       │   │   ├── query_audit.py           # UC-04: Consultar audit trail
@@ -1293,6 +1617,10 @@ zieros-data-firewall/
 │       │   │   ├── __init__.py
 │       │   │   └── rule_based_classifier.py # Clasificador basado en reglas
 │       │   │
+│       │   ├── risk/                        # Implementaciones de evaluación de riesgo
+│       │   │   ├── __init__.py
+│       │   │   └── deterministic_risk_engine.py # Motor de riesgo determinista
+│       │   │
 │       │   ├── protection/                  # Implementaciones de estrategias de protección
 │       │   │   ├── __init__.py
 │       │   │   ├── anonymizer.py            # Estrategia de anonimización
@@ -1332,7 +1660,7 @@ zieros-data-firewall/
 │           │   │   └── security.py          # Headers de seguridad
 │           │   ├── routers/
 │           │   │   ├── __init__.py
-│           │   │   ├── documents.py         # POST /api/v1/documents/analyze
+│           │   │   ├── assets.py            # POST /api/v1/assets/analyze
 │           │   │   ├── passports.py         # GET /api/v1/passports/{id}
 │           │   │   ├── policies.py          # CRUD /api/v1/policies
 │           │   │   ├── audit.py             # GET /api/v1/audit
@@ -1340,7 +1668,7 @@ zieros-data-firewall/
 │           │   │   └── health.py            # GET /health, /ready
 │           │   └── schemas/                 # Pydantic schemas para API
 │           │       ├── __init__.py
-│           │       ├── document_schemas.py
+│           │       ├── asset_schemas.py
 │           │       ├── passport_schemas.py
 │           │       ├── policy_schemas.py
 │           │       ├── audit_schemas.py
@@ -1358,18 +1686,22 @@ zieros-data-firewall/
 │   │   ├── __init__.py
 │   │   ├── domain/
 │   │   │   ├── test_ingestion.py
-│   │   │   ├── test_inspection.py
-│   │   │   ├── test_classification.py
-│   │   │   ├── test_governance.py
+│   │   │   ├── test_analysis.py
+│   │   │   ├── test_risk_assessment.py
+│   │   │   ├── test_policy.py
+│   │   │   ├── test_decision.py
+│   │   │   ├── test_protection.py
 │   │   │   ├── test_trust.py
 │   │   │   ├── test_passport.py
-│   │   │   └── test_audit.py
+│   │   │   ├── test_audit.py
+│   │   │   └── test_pipeline.py
 │   │   ├── application/
 │   │   │   └── test_use_cases.py
 │   │   └── infrastructure/
 │   │       ├── test_detectors.py
 │   │       ├── test_file_readers.py
 │   │       ├── test_protection.py
+│   │       ├── test_risk_engine.py
 │   │       └── test_scoring.py
 │   │
 │   ├── integration/                         # Tests de integración
@@ -1397,12 +1729,18 @@ zieros-data-firewall/
 │
 ├── docs/                                    # Documentación
 │   ├── architecture/
-│   │   └── ARCHITECTURE.md                  # Este documento
+│   │   ├── ARCHITECTURE.md                  # Este documento
+│   │   └── ARCHITECTURE_REVIEW.md           # Revisión arquitectónica
 │   └── adr/                                 # Architecture Decision Records
 │       ├── 001-clean-architecture.md
 │       ├── 002-event-driven-in-process.md
 │       ├── 003-deterministic-detection.md
-│       └── 004-trust-score-dimensions.md
+│       ├── 004-trust-score-dimensions.md
+│       ├── 005-information-asset-concept.md
+│       ├── 006-separation-policy-decision-protection.md
+│       ├── 007-risk-assessment-context.md
+│       ├── 008-audit-immutability.md
+│       └── 009-pipeline-execution.md
 │
 ├── pyproject.toml                           # Configuración del proyecto Python
 ├── .env.example                             # Variables de entorno de ejemplo
@@ -1426,7 +1764,7 @@ zieros-data-firewall/
 | Variables privadas | _prefijo | `_detection_cache` |
 | Interfaces/ABCs | PascalCase (sin prefijo I) | `Detector`, `Repository` |
 | Value Objects | PascalCase descriptivo | `SensitivityLevel`, `SHA256Hash` |
-| Eventos de dominio | PascalCase pasado | `DocumentIngested`, `SensitiveDataDetected` |
+| Eventos de dominio | PascalCase pasado | `AssetIngested`, `AssetAnalyzed` |
 | Excepciones | PascalCase + Error/Exception | `UnsupportedFileTypeError` |
 | Enums | PascalCase, miembros UPPER | `FileType.XLSX` |
 | Test functions | test_describe_behavior | `test_detects_spanish_dni_format` |
@@ -1449,8 +1787,8 @@ zieros-data-firewall/
 | Tablas | snake_case, plural | `sensitive_data_findings` |
 | Columnas | snake_case | `file_size_bytes` |
 | Primary Keys | `id` (UUID) | `id UUID PRIMARY KEY` |
-| Foreign Keys | `{tabla_singular}_id` | `document_id` |
-| Índices | `idx_{tabla}_{columna}` | `idx_documents_status` |
+| Foreign Keys | `{tabla_singular}_id` | `asset_id` |
+| Índices | `idx_{tabla}_{columna}` | `idx_assets_status` |
 | Constraints | `chk_{tabla}_{condición}` | `chk_trust_scores_range` |
 
 ### Git
@@ -1477,7 +1815,7 @@ zieros-data-firewall/
    ╱            ╲    - Pipeline con componentes reales
   ╱──────────────╲
  ╱                ╲   Unit Tests (mayoría)
-╱                  ╲  - Dominio puro
+╱                  ╲  - Dominio puro (10 contexts)
 ╱                    ╲ - Detectores individuales
 ╱────────────────────╲ - Reglas de scoring
 ```
@@ -1494,13 +1832,15 @@ zieros-data-firewall/
 
 1. **El dominio se testea sin infraestructura.** Las entidades, value objects, servicios de dominio y eventos se testean como Python puro, sin mocks de BD ni HTTP.
 
-2. **Los detectores se testean con datos reales.** Cada detector tiene un conjunto de inputs conocidos (positivos y negativos) que verifican su precisión.
+2. **Los detectores se testean con datos reales.** Cada detector tiene un conjunto de inputs conocidos (positivos y negativos) que verifican su precisión. Incluye formatos españoles (DNI, NIE, IBAN ES).
 
 3. **El pipeline se testea end-to-end con fixtures.** Archivos Excel/CSV de prueba con datos sensibles conocidos verifican el flujo completo.
 
 4. **Las políticas se testean con escenarios.** Cada combinación de condición-acción tiene al menos un test.
 
-5. **El Trust Score se testea con valores esperados.** Documentos con perfiles de riesgo conocidos deben producir scores predecibles.
+5. **El Trust Score se testea con valores esperados.** Activos con perfiles de riesgo conocidos deben producir scores predecibles.
+
+6. **El Risk Assessment se testea con escenarios regulatorios.** Datos con categorías LOPD-GDD deben producir evaluaciones de riesgo coherentes.
 
 ### Herramientas
 
@@ -1533,7 +1873,7 @@ zieros-data-firewall/
 1. **Logging estructurado.** Todos los logs son JSON estructurado, nunca texto libre.
 2. **Correlation ID.** Cada request genera un `correlation_id` que se propaga a todos los logs del pipeline.
 3. **Niveles semánticos.** Cada nivel tiene un propósito claro y una audiencia definida.
-4. **Sin datos sensibles en logs.** Nunca se loguean datos PII, secretos ni contenido de documentos.
+4. **Sin datos sensibles en logs.** Nunca se loguean datos PII, secretos ni contenido de activos.
 
 ### Niveles de Log
 
@@ -1541,7 +1881,7 @@ zieros-data-firewall/
 |---|---|---|
 | `ERROR` | Fallo que impide completar la operación | `"Pipeline failed: database connection timeout"` |
 | `WARNING` | Situación anómala pero recuperable | `"Detector confidence below threshold, skipping"` |
-| `INFO` | Eventos de negocio significativos | `"Document analyzed: trust_score=91.5, decision=ALLOW"` |
+| `INFO` | Eventos de negocio significativos | `"Asset analyzed: trust_score=91.5, decision=ALLOW"` |
 | `DEBUG` | Detalle técnico para diagnóstico | `"Running regex detector on column 'email'"` |
 
 ### Estructura del Log Entry
@@ -1550,11 +1890,11 @@ zieros-data-firewall/
 {
   "timestamp": "2026-07-05T10:30:00.123Z",
   "level": "INFO",
-  "logger": "zieros_firewall.inspection.detector",
+  "logger": "zieros_firewall.analysis.detector",
   "message": "Sensitive data detected",
   "correlation_id": "550e8400-e29b-41d4-a716-446655440000",
-  "pipeline_execution_id": "123e4567-e89b-12d3-a456-426614174000",
-  "document_id": "987fcdeb-51a2-43e7-b8f1-123456789abc",
+  "execution_id": "123e4567-e89b-12d3-a456-426614174000",
+  "asset_id": "987fcdeb-51a2-43e7-b8f1-123456789abc",
   "component": "sensitive_data_detector",
   "details": {
     "findings_count": 3,
@@ -1570,6 +1910,7 @@ zieros-data-firewall/
 - **Formato de salida:** JSON en producción, texto coloreado en desarrollo
 - **Destino:** stdout (compatible con Docker/Kubernetes log collectors)
 - **Rotación:** Delegada al colector de logs (no gestionada por la aplicación)
+- **Cumplimiento AI Act Art. 12:** Los logs constituyen el registro de actividades del sistema
 
 ---
 
@@ -1590,14 +1931,14 @@ zieros-data-firewall/
 └──────────────┘  └──────────────┘  └──────────────┘
 ```
 
-### Métricas Clave (MVP)
+### Métricas Técnicas (MVP)
 
 #### Métricas de Pipeline
 
 | Métrica | Tipo | Labels | Descripción |
 |---|---|---|---|
 | `dfirewall_pipeline_duration_seconds` | Histogram | `status`, `file_type` | Duración total del pipeline |
-| `dfirewall_pipeline_total` | Counter | `status`, `file_type`, `decision` | Documentos procesados |
+| `dfirewall_pipeline_total` | Counter | `status`, `file_type`, `decision` | Activos procesados |
 | `dfirewall_pipeline_active` | Gauge | - | Pipelines en ejecución |
 
 #### Métricas de Detección
@@ -1618,24 +1959,48 @@ zieros-data-firewall/
 
 | Métrica | Tipo | Labels | Descripción |
 |---|---|---|---|
-| `dfirewall_document_size_bytes` | Histogram | `file_type` | Tamaño de documentos procesados |
+| `dfirewall_asset_size_bytes` | Histogram | `file_type` | Tamaño de activos procesados |
 | `dfirewall_api_request_duration_seconds` | Histogram | `method`, `endpoint`, `status` | Latencia de API |
+
+### Business Metrics (MVP)
+
+| Métrica | Descripción |
+|---|---|
+| `assets_processed_total` | Activos procesados (por tipo, decisión, risk_level) |
+| `findings_by_category_total` | PII/credentials/financial encontrados |
+| `block_rate` | % de activos bloqueados |
+| `protection_rate` | % de activos que requirieron protección |
+| `mean_trust_score` | Trust Score medio |
+| `mean_pipeline_duration` | Duración media del pipeline |
+| `lopd_findings_total` | Hallazgos relacionados con LOPD-GDD por categoría |
+| `dpia_required_total` | Activos que requieren DPIA (Art. 35 RGPD) |
+
+### SLIs (definir en MVP, medir, establecer SLOs post-MVP)
+
+| SLI | Definición | SLO objetivo (post-MVP) |
+|---|---|---|
+| Availability | % de requests exitosas (excl. 4xx del cliente) | 99.9% |
+| Latency | p95 de duración del pipeline | < 10s |
+| Detection Accuracy | % de findings verificados correctos (requiere feedback loop) | > 95% |
+| Throughput | Activos procesados por minuto | > 60/min |
 
 ### Distributed Tracing
 
 Cada ejecución del pipeline genera un **trace** con spans por cada paso:
 
 ```
-Trace: analyze_document
-├── Span: document_ingestion        (500ms)
-├── Span: schema_inspection         (150ms)
-├── Span: sensitive_data_detection  (1200ms)
+Trace: analyze_asset
+├── Span: pipeline_execution_setup  (10ms)
+├── Span: asset_ingestion           (500ms)
+├── Span: analysis                  (2500ms)
+│   ├── Span: schema_inspection     (200ms)
 │   ├── Span: regex_detector        (400ms)
 │   ├── Span: validator_detector    (300ms)
-│   └── Span: pattern_detector      (500ms)
-├── Span: content_classification    (300ms)
-├── Span: policy_evaluation         (80ms)
-├── Span: document_protection       (600ms)
+│   ├── Span: pattern_detector      (500ms)
+│   └── Span: content_classification(300ms)
+├── Span: risk_assessment           (150ms)
+├── Span: decision_evaluation       (80ms)
+├── Span: asset_protection          (600ms)
 ├── Span: trust_score_calculation   (50ms)
 ├── Span: passport_generation       (40ms)
 └── Span: secure_delivery           (30ms)
@@ -1660,9 +2025,20 @@ Trace: analyze_document
 | **Zero Trust** | Toda request se valida, sin confianza implícita |
 | **Least Privilege** | Cada componente solo accede a lo que necesita |
 | **Defense in Depth** | Múltiples capas de protección |
-| **Privacy by Design** | La privacidad es parte del diseño, no un añadido |
+| **Privacy by Design** | La privacidad es parte del diseño, no un añadido (LOPD-GDD Art. 25 RGPD) |
 | **Security by Design** | La seguridad es un requisito funcional |
-| **AI Governance by Design** | El control sobre la IA es estructural |
+| **AI Governance by Design** | El control sobre la IA es estructural (AI Act) |
+
+### Threat Model (STRIDE)
+
+| Categoría | Amenaza | Mitigación |
+|---|---|---|
+| **Spoofing** | Un atacante envía activos haciéndose pasar por un usuario legítimo | API Keys + rate limiting (MVP), OAuth2/JWT (post-MVP) |
+| **Tampering** | Modificación del Data Passport o audit trail | Hash de integridad en Passport, FK protegidas en auditoría (ON DELETE SET NULL), no usar DELETE CASCADE |
+| **Repudiation** | Un usuario niega haber enviado un activo | Audit trail con `actor`, correlation_id, execution_id |
+| **Information Disclosure** | Fuga de datos sensibles a través de logs, errores o cache | Prohibición de PII en logs, TTL en cache, errores genéricos |
+| **Denial of Service** | Envío masivo de archivos grandes | Rate limiting, tamaño máximo de archivo, timeouts |
+| **Elevation of Privilege** | Un usuario normal modifica políticas | Roles y permisos (post-MVP), API key scopes (MVP) |
 
 ### Seguridad de la API (MVP)
 
@@ -1682,29 +2058,36 @@ Trace: analyze_document
 | Control | Descripción |
 |---|---|
 | **Datos en tránsito** | TLS para toda comunicación |
-| **Datos en reposo** | Documentos originales no se persisten por defecto; solo metadatos y resultados |
-| **Datos en logs** | Prohibido loguear PII o contenido de documentos |
+| **Datos en reposo** | Activos originales no se persisten por defecto; solo metadatos y resultados |
+| **Datos en logs** | Prohibido loguear PII o contenido de activos |
 | **Datos en cache** | TTL cortos, sin datos sensibles en Redis |
-| **Datos en memoria** | Los documentos se procesan en streaming cuando es posible; limpieza explícita tras procesamiento |
+| **Datos en memoria** | Los activos se procesan en streaming cuando es posible; limpieza explícita tras procesamiento |
 
 ### Seguridad del Pipeline
 
 | Control | Descripción |
 |---|---|
-| **Inmutabilidad** | El documento original nunca se modifica; se genera una copia protegida |
-| **Audit Trail** | Toda operación genera un registro inmutable |
+| **Inmutabilidad** | El activo original nunca se modifica; se genera una copia protegida |
+| **Audit Trail** | Toda operación genera un registro inmutable (ON DELETE SET NULL) |
 | **Determinismo** | Las decisiones críticas no dependen de IA generativa |
 | **Aislamiento** | Cada pipeline se ejecuta con su propio contexto |
 | **Timeout** | Cada paso del pipeline tiene timeout configurable |
 
-### Preparación para Cumplimiento Normativo
+### Gestión de Secretos
 
-| Normativa | Requisitos abordados por el diseño |
+- **MVP:** Variables de entorno via `.env` (no commiteado) + Pydantic Settings con `env_file`
+- **Post-MVP:** HashiCorp Vault, AWS Secrets Manager o Azure Key Vault
+- **CI:** `pip-audit` para detectar vulnerabilidades conocidas en dependencias
+- **Lock:** Dependencias fijadas con `pip-compile` o `poetry.lock`
+
+### Cumplimiento Normativo por Diseño
+
+| Normativa | Requisitos abordados por la arquitectura |
 |---|---|
-| **RGPD** | Detección de datos personales, anonimización, derecho al olvido (vía passport), minimización de datos, registro de actividades de tratamiento (audit trail) |
-| **AI Act** | Transparencia en decisiones, trazabilidad del pipeline, gobernanza de IA, explicabilidad del Trust Score |
+| **LOPD-GDD / RGPD** | Detección de datos personales (DNI, NIE como PII), categorías especiales (Art. 9), anonimización, derecho al olvido (audit trail con SET NULL), minimización de datos, registro de actividades de tratamiento (audit trail), DPIA automático (Risk Assessment), base legal del tratamiento en FirewallVerdict |
+| **AI Act** | Art. 10: gobernanza de datos (AnalysisReport documenta qué datos se procesan), Art. 11: documentación técnica (Data Passport), Art. 12: registro de actividades (audit trail + logs estructurados), Art. 13: transparencia (rationale en FirewallVerdict), Art. 14: supervisión humana (decisiones ESCALATE, REQUIRE_DPO) |
 | **ISO 27001** | Control de acceso, gestión de activos de información, seguridad operacional, logging y monitorización |
-| **NIS2** | Gestión de riesgos, notificación de incidentes (preparación), seguridad de la cadena de suministro |
+| **NIS2** | Gestión de riesgos (Risk Assessment), notificación de incidentes (preparación), seguridad de la cadena de suministro |
 | **ENS** | Categorización de información, trazabilidad, control de acceso, integridad |
 
 ---
@@ -1713,38 +2096,43 @@ Trace: analyze_document
 
 ### Fase 0: Fundamentos (Semanas 1-2)
 
-- [ ] Estructura del proyecto y configuración
-- [ ] Modelos de dominio (entidades, value objects, eventos)
+- [ ] Estructura del proyecto y configuración (pyproject.toml, Makefile, .env.example)
+- [ ] Docker Compose (PostgreSQL, Redis)
+- [ ] Modelos de dominio para los 10 bounded contexts (entidades, value objects, eventos)
+- [ ] Clases base compartidas (Entity, AggregateRoot, ValueObject, DomainEvent)
 - [ ] Interfaces/ports de todos los bounded contexts
-- [ ] Configuración de Docker Compose (PostgreSQL, Redis)
 - [ ] Setup de testing (pytest, fixtures, factories)
-- [ ] Setup de logging estructurado
+- [ ] Setup de logging estructurado (structlog)
 - [ ] Migraciones de base de datos (Alembic)
-- [ ] CI básico
+- [ ] CI básico (pip-audit)
 
 ### Fase 1: Pipeline Core (Semanas 3-5)
 
-- [ ] Document Ingestion (Excel + CSV)
-- [ ] Schema Inspector
-- [ ] Sensitive Data Detector (regex + validadores)
-  - DNI/NIE, email, teléfono, IBAN, tarjeta de crédito
-  - API keys, tokens, contraseñas
-- [ ] Content Classifier (basado en reglas)
-- [ ] Tests unitarios de dominio
+- [ ] Asset Ingestion (Excel + CSV)
+- [ ] Analysis Engine
+  - Schema Inspector
+  - Sensitive Data Detector (regex + validadores)
+    - DNI/NIE, email, teléfono, IBAN, tarjeta de crédito
+    - API keys, tokens, contraseñas
+  - Content Classifier (basado en reglas)
+- [ ] Risk Assessment Engine (determinista)
+- [ ] Pipeline Execution (orquestación básica)
+- [ ] Tests unitarios de dominio (10 contexts)
 - [ ] Tests de detectores con fixtures reales
 
-### Fase 2: Governance & Trust (Semanas 6-7)
+### Fase 2: Decision, Protection & Trust (Semanas 6-7)
 
-- [ ] Policy Engine (motor de reglas)
+- [ ] Policy Engine (CRUD + versionado)
+- [ ] Decision Engine (evaluación + FirewallVerdict)
 - [ ] Protection Engine (anonimización, enmascarado, hash, redacción)
-- [ ] Trust Score Calculator (6 dimensiones)
-- [ ] Data Passport Generator
-- [ ] Tests de políticas y scoring
+- [ ] Trust Score Calculator (6 dimensiones + ScoringRule interface)
+- [ ] Data Passport Generator (con provenance, custody_chain, score_history)
+- [ ] Tests de políticas, decisiones y scoring
 
 ### Fase 3: API & Delivery (Semanas 8-9)
 
 - [ ] API REST con FastAPI
-- [ ] Endpoint de análisis de documentos
+- [ ] Endpoint de análisis de activos (POST /api/v1/assets/analyze)
 - [ ] Endpoints de consulta (Passport, Trust Score, Audit)
 - [ ] Endpoint de gestión de políticas
 - [ ] Middleware de seguridad
@@ -1754,7 +2142,7 @@ Trace: analyze_document
 ### Fase 4: Observabilidad & Producción (Semanas 10-11)
 
 - [ ] OpenTelemetry (traces)
-- [ ] Métricas Prometheus
+- [ ] Métricas Prometheus (técnicas + business)
 - [ ] Dashboards Grafana
 - [ ] Health checks
 - [ ] Dockerización completa
@@ -1772,12 +2160,16 @@ Trace: analyze_document
 
 - PDF y OCR
 - Dashboard web (React/Next.js)
-- Multiusuario con autenticación
+- Multiusuario con autenticación (OAuth2/JWT)
 - Integración con proveedores de IA (LiteLLM)
 - Políticas avanzadas con herencia
 - Pseudonimización reversible con gestión de claves
+- Compliance Engine como bounded context independiente
 - Kubernetes deployment
 - Event bus distribuido (Redis Streams o RabbitMQ)
+- Exposure Score como dimensión adicional del Trust Score
+- SBOM (CycloneDX o SPDX) y firma de artefactos Docker
+- HashiCorp Vault / AWS Secrets Manager para gestión de secretos
 
 ---
 
@@ -1801,7 +2193,7 @@ Trace: analyze_document
 | **Descripción** | Archivos Excel/CSV con millones de filas pueden degradar el rendimiento del pipeline |
 | **Mitigación** | Procesamiento por chunks/streaming; límites de tamaño configurables; timeouts por paso; procesamiento asíncrono para archivos grandes |
 
-### Riesgo 3: Complejidad del Motor de Políticas
+### Riesgo 3: Complejidad del Motor de Decisión
 
 | Aspecto | Detalle |
 |---|---|
@@ -1817,7 +2209,7 @@ Trace: analyze_document
 | **Probabilidad** | Alta |
 | **Impacto** | Medio |
 | **Descripción** | Las entidades de dominio evolucionarán, requiriendo migraciones que no pierdan datos |
-| **Mitigación** | Alembic para migraciones versionadas; JSONB para campos extensibles (findings, policies); tests de migración; backward-compatible migrations |
+| **Mitigación** | Alembic para migraciones versionadas; JSONB para campos extensibles; tests de migración; backward-compatible migrations |
 
 ### Riesgo 5: Acoplamiento entre Bounded Contexts
 
@@ -1828,14 +2220,23 @@ Trace: analyze_document
 | **Descripción** | La tentación de compartir entidades directamente entre contextos puede crear acoplamiento |
 | **Mitigación** | Comunicación exclusivamente por eventos; cada contexto tiene su propio modelo; Anti-Corruption Layer donde sea necesario; revisión de dependencias en CI |
 
-### Riesgo 6: Seguridad de los Documentos Procesados
+### Riesgo 6: Seguridad de los Activos Procesados
 
 | Aspecto | Detalle |
 |---|---|
 | **Probabilidad** | Baja |
 | **Impacto** | Crítico |
 | **Descripción** | Fuga de datos sensibles a través de logs, cache, errores o respuestas API |
-| **Mitigación** | Prohibición estricta de loguear contenido de documentos; sanitización de errores; TTL cortos en cache; no persistencia del documento original; tests de seguridad automatizados |
+| **Mitigación** | Prohibición estricta de loguear contenido de activos; sanitización de errores; TTL cortos en cache; no persistencia del activo original; tests de seguridad automatizados |
+
+### Riesgo 7: Cumplimiento Normativo Incompleto
+
+| Aspecto | Detalle |
+|---|---|
+| **Probabilidad** | Media |
+| **Impacto** | Crítico |
+| **Descripción** | LOPD-GDD y AI Act tienen requisitos que pueden no estar completamente cubiertos por la implementación técnica |
+| **Mitigación** | Trazabilidad normativa en el modelo (regulatory_reference en políticas, regulatory_basis en verdicts, regulatory_risks en risk assessment); revisión legal periódica; Compliance Engine en roadmap post-MVP |
 
 ---
 
@@ -1844,133 +2245,179 @@ Trace: analyze_document
 ### ADR-001: Clean Architecture con Hexagonal/Ports & Adapters
 
 **Estado:** Aceptada  
-**Contexto:** Necesitamos una arquitectura que permita evolucionar la infraestructura (BD, frameworks, servicios externos) sin afectar la lógica de negocio.  
-**Decisión:** Adoptar Clean Architecture con el patrón Ports & Adapters. El dominio define interfaces (ports) y la infraestructura proporciona implementaciones (adapters).  
+**Contexto:** Necesitamos una arquitectura que permita evolucionar la infraestructura sin afectar la lógica de negocio.  
+**Decisión:** Adoptar Clean Architecture con el patrón Ports & Adapters.  
 **Justificación:**
 - El dominio es testeable sin infraestructura
-- Se pueden cambiar implementaciones (ej: cambiar de PostgreSQL a otro motor) sin tocar el dominio
+- Se pueden cambiar implementaciones sin tocar el dominio
 - Claridad en la dirección de dependencias
-- Patrón probado en plataformas Enterprise (Palantir Foundry, Stripe)  
+- Patrón probado en plataformas Enterprise  
 
 **Consecuencias:** Mayor número de archivos e interfaces. Aceptable para la vida útil esperada del producto.
 
 ### ADR-002: Event Bus In-Process para MVP
 
 **Estado:** Aceptada  
-**Contexto:** La comunicación entre bounded contexts necesita ser desacoplada, pero un broker externo (Kafka, RabbitMQ) añade complejidad operacional prematura en el MVP.  
-**Decisión:** Implementar un Event Bus in-process síncrono. Los eventos se publican y consumen dentro del mismo proceso Python.  
+**Contexto:** La comunicación entre bounded contexts necesita ser desacoplada, pero un broker externo añade complejidad prematura.  
+**Decisión:** Implementar un Event Bus in-process síncrono.  
 **Justificación:**
-- Desacoplamiento de bounded contexts desde el día uno
+- Desacoplamiento desde el día uno
 - Sin latencia de red ni complejidad operacional
-- La interfaz `EventBus` permite migrar a un broker externo sin cambiar el dominio ni la aplicación
-- Suficiente para el MVP (procesamiento single-node)  
+- La interfaz `EventBus` permite migrar a un broker sin cambiar el dominio
+- Suficiente para MVP single-node  
 
-**Consecuencias:** No hay garantía de entrega ante caídas del proceso. Aceptable para MVP. Se migrará a un broker cuando se necesite procesamiento distribuido.
+**Consecuencias:** No hay garantía de entrega ante caídas del proceso. Se migrará cuando se necesite procesamiento distribuido.
 
 ### ADR-003: Detección Determinista como Pilar Principal
 
 **Estado:** Aceptada  
-**Contexto:** La detección de datos sensibles puede hacerse con regex, validadores, NLP o IA generativa.  
-**Decisión:** El pipeline de detección prioriza métodos deterministas (regex + validadores de checksum) como primera línea. NLP (spaCy/Presidio) como segunda línea para nombres y direcciones. IA generativa queda excluida del pipeline de detección crítico.  
+**Contexto:** La detección puede hacerse con regex, validadores, NLP o IA generativa.  
+**Decisión:** Priorizar métodos deterministas (regex + validadores) como primera línea. NLP (spaCy/Presidio) como segunda línea. IA generativa excluida del pipeline de detección crítico.  
 **Justificación:**
-- Los métodos deterministas son predecibles, auditables y explicables
+- Predecibles, auditables y explicables
 - No dependen de un proveedor de IA externo
-- Los validadores de checksum (IBAN, tarjetas) tienen precisión del 100%
-- La IA generativa introduce variabilidad no aceptable en decisiones de seguridad
-- Cumple con el principio "Determinismo antes que IA"  
+- Validadores de checksum (IBAN, tarjetas) con precisión del 100%
+- Cumple con "Determinismo antes que IA" y con AI Act Art. 13 (transparencia)  
 
-**Consecuencias:** Menor recall en entidades como nombres propios o direcciones libres. Se compensa con NLP local (spaCy) sin depender de servicios cloud.
+**Consecuencias:** Menor recall en entidades como nombres propios. Se compensa con NLP local (spaCy).
 
 ### ADR-004: Trust Score Multi-Dimensional con Pesos Configurables
 
 **Estado:** Aceptada  
 **Contexto:** El Trust Score no debe ser un número arbitrario, sino una métrica explicable y extensible.  
-**Decisión:** Implementar 6 dimensiones independientes, cada una con su propia escala [0-100] y peso configurable. El score final es una media ponderada con desglose visible.  
+**Decisión:** 6 dimensiones independientes con escala [0-100] y peso configurable. ScoringRule interface para cada dimensión.  
 **Justificación:**
-- Explicabilidad: se puede justificar por qué un documento tiene score X
-- Extensibilidad: se pueden añadir nuevas dimensiones sin cambiar las existentes
-- Configurabilidad: diferentes organizaciones pueden priorizar diferentes dimensiones
-- Independencia: cada dimensión tiene su propia lógica de cálculo  
+- Explicabilidad (AI Act Art. 13)
+- Extensibilidad
+- Configurabilidad por organización
+- Independencia entre dimensiones  
 
-**Dimensiones y criterios de cálculo:**
+**Dimensiones:**
 
 | Dimensión | Qué mide | Penaliza |
 |---|---|---|
 | Privacy Score | Presencia y protección de PII | PII detectada no protegida |
 | Security Score | Credenciales y secretos | API keys, tokens, contraseñas |
-| Compliance Score | Alineación regulatoria | Datos sujetos a RGPD sin tratamiento |
+| Compliance Score | Alineación LOPD-GDD/RGPD/AI Act | Datos regulados sin tratamiento |
 | Business Sensitivity | Información de negocio sensible | Datos financieros, contratos, IP |
 | AI Readiness | Preparación para consumo por IA | Estructura pobre, tipos mixtos |
 | Data Quality | Calidad de los datos | Altos ratios de nulos, inconsistencias |
 
-**Consecuencias:** Requiere definir criterios claros y pesos por defecto razonables. Los pesos deben ser ajustables por configuración.
+**Consecuencias:** Requiere definir criterios claros y pesos por defecto razonables.
 
-### ADR-005: Data Passport como Entidad Independiente
+### ADR-005: Information Asset como Concepto Central del Dominio
+
+**Estado:** Aceptada (v2.0.0 - sustituye el modelo Document-centric)  
+**Contexto:** El dominio original giraba en torno a "Document", limitando la evolución a otras fuentes de datos (API, query, stream).  
+**Decisión:** Sustituir "Document" por "Information Asset" como concepto central. El Asset tiene `source_type` (FILE, API, STREAM, QUERY) y `content_type` (TABULAR, TEXT, STRUCTURED, BINARY). MVP implementa solo FILE+TABULAR.  
+**Justificación:**
+- El dominio nace preparado para el futuro sin coste adicional en el MVP (solo renombrar)
+- El coste de hacerlo después (tablas, APIs, clientes, documentación) sería órdenes de magnitud mayor
+- No es sobrearquitectura: no añade clases, interfaces ni complejidad  
+
+**Consecuencias:** "Information Asset" es más abstracto que "Document". Se mitiga con el Ubiquitous Language.
+
+### ADR-006: Separación de Policy, Decision y Protection
+
+**Estado:** Aceptada (v2.0.0 - sustituye el bounded context "Governance")  
+**Contexto:** El contexto "Governance" mezclaba 4 responsabilidades con ritmos de cambio distintos.  
+**Decisión:** Dividir en tres bounded contexts: Policy (CRUD de reglas), Decision (evaluación stateless → FirewallVerdict), Protection (ejecución de transformaciones).  
+**Justificación:**
+- Cada contexto evoluciona independientemente
+- Decision puede añadir ESCALATE, REQUIRE_DPO sin tocar Protection
+- Las estrategias de protección se testean en aislamiento
+- FirewallVerdict como Entity con identidad (no Value Object)  
+
+**Consecuencias:** Tres carpetas en lugar de una. Mínimo overhead.
+
+### ADR-007: Risk Assessment como Bounded Context Independiente
+
+**Estado:** Aceptada (v2.0.0)  
+**Contexto:** El riesgo se calculaba implícitamente en DetectionReport y TrustScore, sin modelo propio.  
+**Decisión:** Crear Risk Assessment entre Analysis y Decision. Evaluación determinista basada en findings y clasificación. Incluye `requires_dpia` (Art. 35 RGPD).  
+**Justificación:**
+- Separación entre "qué hay" (Analysis), "qué riesgo supone" (Risk), "qué hacer" (Decision), "cómo proteger" (Protection), "cuánto confiar" (Trust)
+- El Risk Assessment ANTES de la decisión; el Trust Score DESPUÉS de la protección
+- LOPD-GDD requiere evaluación de impacto (DPIA) para ciertos tratamientos  
+
+**Consecuencias:** Un paso más en el pipeline, conceptualmente necesario.
+
+### ADR-008: Inmutabilidad Real de la Auditoría
+
+**Estado:** Aceptada (v2.0.0 - corrige audit_entries FK)  
+**Contexto:** La tabla `audit_entries` usaba `ON DELETE CASCADE` en la FK a `documents`, permitiendo que un DELETE borrara los registros de auditoría.  
+**Decisión:** Cambiar FK a `ON DELETE SET NULL`. La auditoría referencia activos pero no depende de su existencia. Si un activo se borra (derecho al olvido RGPD), los registros permanecen con `asset_id = NULL`.  
+**Justificación:**
+- Inmutabilidad real, no declarativa
+- Requerimiento LOPD-GDD / RGPD Art. 30 (registro de actividades de tratamiento)
+- Requerimiento AI Act Art. 12 (registro de actividades)  
+
+**Consecuencias:** Queries con `asset_id = NULL` requieren joins por `execution_id`.
+
+### ADR-009: PipelineExecution como Aggregate Root
+
+**Estado:** Aceptada (v2.0.0)  
+**Contexto:** El `pipeline_execution_id` existía como UUID suelto en AuditEntry, sin entidad de dominio.  
+**Decisión:** Introducir PipelineExecution como Aggregate Root que agrupa todo lo que ocurre al procesar un activo.  
+**Justificación:**
+- Consulta "¿qué pasó en la ejecución X?"
+- Medición de duración total del pipeline
+- Correlación de todos los eventos
+- Soporte para reintentos
+- Base para SLI/SLO de latencia  
+
+**Consecuencias:** Una tabla y una entidad más. Mínimo overhead.
+
+### ADR-010: No Persistencia del Activo Original
 
 **Estado:** Aceptada  
-**Contexto:** El resultado del análisis debe poder consultarse, verificarse y adjuntarse a un documento procesado independientemente del documento original.  
-**Decisión:** El Data Passport es una entidad independiente con su propio ciclo de vida, almacenamiento, versionado y caducidad.  
+**Contexto:** El sistema recibe activos para analizarlos, pero almacenarlos supone un riesgo de seguridad.  
+**Decisión:** El activo original no se persiste. Solo metadatos, resultados del análisis y el Data Passport. El activo protegido se entrega y no se retiene.  
 **Justificación:**
-- Permite verificar el tratamiento de un documento sin acceder al documento original
-- Soporta versionado (si un documento se re-analiza, se genera nueva versión del passport)
-- Soporta caducidad (un análisis no es válido eternamente)
-- El historial del passport es un registro de auditoría complementario
-- Puede transferirse entre sistemas (ej: adjuntar al documento protegido en un JSON)  
-
-**Consecuencias:** Requiere gestión de versiones y caducidades. Se necesita un proceso de renovación/re-análisis.
-
-### ADR-006: API First con Versionado en URL
-
-**Estado:** Aceptada  
-**Contexto:** La API será el punto de entrada principal al sistema, y debe poder evolucionar sin romper clientes existentes.  
-**Decisión:** Versionado en la URL (`/api/v1/`), contrato OpenAPI generado desde Pydantic schemas.  
-**Justificación:**
-- Versionado en URL es el más explícito y fácil de entender
-- Pydantic permite generar el schema OpenAPI automáticamente
-- FastAPI genera documentación interactiva (Swagger UI) sin esfuerzo adicional
-- Permite mantener v1 mientras se desarrolla v2  
-
-**Consecuencias:** Cada versión mayor requiere un nuevo conjunto de routers. Aceptable dado el ciclo de vida esperado.
-
-### ADR-007: No Persistencia del Documento Original
-
-**Estado:** Aceptada  
-**Contexto:** El sistema recibe documentos para analizarlos, pero almacenarlos supone un riesgo de seguridad y una responsabilidad de custodia.  
-**Decisión:** El documento original no se persiste en el sistema. Solo se almacenan los metadatos, resultados del análisis y el Data Passport. El documento protegido se entrega al consumidor y no se retiene.  
-**Justificación:**
-- Minimización de datos (principio RGPD)
+- Minimización de datos (LOPD-GDD / RGPD Art. 5.1.c)
 - Reduce la superficie de ataque
-- Elimina la responsabilidad de custodia de documentos ajenos
-- El hash SHA-256 permite verificar la integridad sin almacenar el contenido  
+- El hash SHA-256 permite verificar integridad sin almacenar contenido  
 
-**Consecuencias:** Si se necesita re-analizar un documento, debe enviarse de nuevo. El passport y el hash permiten verificar si un documento fue analizado previamente.
+**Consecuencias:** Re-análisis requiere reenvío del activo.
 
-### ADR-008: Python como Lenguaje Principal del Backend
+### ADR-011: API First con Versionado en URL
+
+**Estado:** Aceptada  
+**Contexto:** La API será el punto de entrada principal y debe poder evolucionar.  
+**Decisión:** Versionado en URL (`/api/v1/`), contrato OpenAPI desde Pydantic schemas.  
+**Justificación:**
+- Explícito y fácil de entender
+- Pydantic genera schema OpenAPI automáticamente
+- FastAPI genera Swagger UI sin esfuerzo adicional  
+
+**Consecuencias:** Cada versión mayor requiere nuevos routers. Aceptable.
+
+### ADR-012: Python como Lenguaje Principal del Backend
 
 **Estado:** Aceptada  
 **Contexto:** Se necesita un lenguaje con ecosistema maduro para procesamiento de datos, NLP y API REST.  
-**Decisión:** Python 3.11+ como lenguaje principal del backend.  
+**Decisión:** Python 3.11+ como lenguaje principal.  
 **Justificación:**
 - Ecosistema superior para procesamiento de datos (pandas, openpyxl)
 - Ecosistema NLP maduro (spaCy, Presidio)
-- FastAPI es un framework moderno, tipado y de alto rendimiento
-- Pydantic permite validación y serialización robusta
-- Comunidad amplia y talento disponible  
+- FastAPI moderno, tipado y de alto rendimiento
+- Pydantic para validación robusta  
 
-**Consecuencias:** Menor rendimiento que Go/Rust para procesamiento puro. Se compensa con async I/O y procesamiento por chunks. Si se identifica un cuello de botella específico, se puede escribir ese componente en un lenguaje compilado y exponerlo como servicio.
+**Consecuencias:** Menor rendimiento que Go/Rust. Se compensa con async I/O y procesamiento por chunks.
 
 ---
 
 ## Conclusión
 
-Este documento establece las bases arquitectónicas de ZierOS Data Firewall. La arquitectura está diseñada para:
+Este documento establece las bases arquitectónicas de ZierOS Data Firewall v2.0.0. La arquitectura está diseñada para:
 
 1. **Ser correcta** — los principios de seguridad y privacidad son estructurales, no decorativos.
-2. **Ser extensible** — cada componente puede evolucionar independientemente.
+2. **Ser extensible** — 10 bounded contexts independientes que evolucionan a su propio ritmo.
 3. **Ser testeable** — el dominio es puro, los detectores son deterministas, los resultados son predecibles.
-4. **Ser auditable** — todo se registra, todo se explica, todo se puede verificar.
-5. **Ser Enterprise-ready** — preparada para escalar a millones de documentos sin cambiar su diseño fundamental.
+4. **Ser auditable** — todo se registra con inmutabilidad real (ON DELETE SET NULL), todo se explica, todo se puede verificar.
+5. **Ser conforme** — LOPD-GDD y AI Act integrados en el diseño, no como capas posteriores.
+6. **Ser Enterprise-ready** — preparada para escalar sin cambiar su diseño fundamental.
 
 ---
 
-**Siguiente paso:** ¿Deseas que comencemos la implementación? Si es así, propongo comenzar por la **Fase 0 (Fundamentos)**: estructura del proyecto, modelos de dominio, configuración de Docker y setup de testing.
+**Siguiente paso:** Implementación de la Fase 0 (Fundamentos): estructura del proyecto, modelos de dominio para los 10 bounded contexts, configuración de Docker, setup de testing.
