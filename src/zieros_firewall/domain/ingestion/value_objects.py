@@ -40,7 +40,13 @@ class SHA256Hash(ValueObject):
 
 
 class AssetMetadata(ValueObject):
-    def __init__(self, *, original_filename: str, mime_type: str | None = None, extra: dict | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        original_filename: str,
+        mime_type: str | None = None,
+        extra: dict[str, str] | None = None,
+    ) -> None:
         self.original_filename = original_filename
         self.mime_type = mime_type
         self.extra = extra or {}
