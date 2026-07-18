@@ -44,13 +44,10 @@ def _build_use_case() -> AnalyzeAssetUseCase:
 
 
 def _build_use_case_with_detector() -> AnalyzeAssetUseCase:
-    import uuid
-
-    dummy_asset_id = uuid.uuid4()
     return AnalyzeAssetUseCase(
         ingestion_service=IngestionService([CsvReader()]),
         analysis_engine=AnalysisEngine(
-            detectors=[RegexDetector(asset_id=dummy_asset_id)],
+            detectors=[RegexDetector()],
             classifier=RuleBasedClassifier(),
         ),
         risk_engine=DeterministicRiskEngine(),
@@ -101,6 +98,25 @@ class TestAnalyzeAssetUseCase:
             SensitivityLevel.RESTRICTED,
         )
         assert RegulatoryFlag.RGPD in result.report.regulatory_flags
+        for finding in result.report.findings:
+            assert finding.asset_id == result.asset.id
+
+    def test_sample_match_is_masked(self) -> None:
+        content = _make_csv(
+            [
+                ["dni"],
+                ["12345678Z"],
+            ]
+        )
+        result = _build_use_case_with_detector().execute(
+            file_name="dni.csv",
+            file_type=FileType.CSV,
+            file_content=content,
+        )
+        finding = result.report.findings[0]
+        assert finding.sample_match is not None
+        assert "12345678Z" not in finding.sample_match
+        assert "*" in finding.sample_match
 
     def test_csv_with_financial_data(self) -> None:
         content = _make_csv(

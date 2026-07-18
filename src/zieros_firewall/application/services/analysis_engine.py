@@ -4,6 +4,8 @@ import time
 import uuid
 from typing import Any
 
+import structlog
+
 from zieros_firewall.domain.analysis.classifier import Classifier
 from zieros_firewall.domain.analysis.detector import Detector
 from zieros_firewall.domain.analysis.entities import (
@@ -12,9 +14,8 @@ from zieros_firewall.domain.analysis.entities import (
     SensitiveDataFinding,
 )
 from zieros_firewall.domain.analysis.value_objects import SensitiveDataType
-from zieros_firewall.infrastructure.observability.logging import get_logger
 
-logger = get_logger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class AnalysisEngine:
@@ -102,7 +103,7 @@ class AnalysisEngine:
                 if cell is None:
                     continue
                 for detector in self._detectors:
-                    findings.extend(detector.detect(cell, col_name, col_idx, row_idx))
+                    findings.extend(detector.detect(cell, col_name, col_idx, row_idx, asset_id))
         return findings
 
     def _deduplicate_findings(self, findings: list[SensitiveDataFinding]) -> list[SensitiveDataFinding]:

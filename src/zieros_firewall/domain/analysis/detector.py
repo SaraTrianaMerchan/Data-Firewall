@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -13,7 +14,12 @@ class Detector(ABC):
 
     @abstractmethod
     def detect(
-        self, cell_value: Any, column_name: str, column_index: int, row_index: int
+        self,
+        cell_value: Any,
+        column_name: str,
+        column_index: int,
+        row_index: int,
+        asset_id: uuid.UUID,
     ) -> list[SensitiveDataFinding]: ...
 
     @property
