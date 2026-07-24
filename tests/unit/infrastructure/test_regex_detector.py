@@ -18,7 +18,7 @@ ASSET_ID = uuid.uuid4()
 
 @pytest.fixture
 def detector() -> RegexDetector:
-    return RegexDetector(asset_id=ASSET_ID)
+    return RegexDetector()
 
 
 class TestDniValidation:
@@ -65,64 +65,64 @@ class TestCreditCardValidation:
 
 class TestRegexDetector:
     def test_detect_dni(self, detector: RegexDetector) -> None:
-        findings = detector.detect("12345678Z", "dni", 0, 0)
+        findings = detector.detect("12345678Z", "dni", 0, 0, ASSET_ID)
         assert len(findings) == 1
         assert findings[0].data_type == SensitiveDataType.PII_DNI
         assert findings[0].category == SensitiveCategory.PII
 
     def test_detect_nie(self, detector: RegexDetector) -> None:
-        findings = detector.detect("X0000000T", "nie", 0, 0)
+        findings = detector.detect("X0000000T", "nie", 0, 0, ASSET_ID)
         assert len(findings) == 1
         assert findings[0].data_type == SensitiveDataType.PII_NIE
 
     def test_detect_email(self, detector: RegexDetector) -> None:
-        findings = detector.detect("usuario@empresa.com", "email", 0, 0)
+        findings = detector.detect("usuario@empresa.com", "email", 0, 0, ASSET_ID)
         assert len(findings) == 1
         assert findings[0].data_type == SensitiveDataType.PII_EMAIL
         assert findings[0].confidence.value >= 0.99
 
     def test_detect_phone(self, detector: RegexDetector) -> None:
-        findings = detector.detect("+34 612 345 678", "telefono", 0, 0)
+        findings = detector.detect("+34 612 345 678", "telefono", 0, 0, ASSET_ID)
         assert len(findings) == 1
         assert findings[0].data_type == SensitiveDataType.PII_PHONE
 
     def test_detect_iban(self, detector: RegexDetector) -> None:
-        findings = detector.detect("ES9121000418450200051332", "cuenta", 0, 0)
+        findings = detector.detect("ES9121000418450200051332", "cuenta", 0, 0, ASSET_ID)
         assert len(findings) == 1
         assert findings[0].data_type == SensitiveDataType.FINANCIAL_IBAN
         assert findings[0].category == SensitiveCategory.FINANCIAL
 
     def test_detect_credit_card(self, detector: RegexDetector) -> None:
-        findings = detector.detect("4111111111111111", "tarjeta", 0, 0)
+        findings = detector.detect("4111111111111111", "tarjeta", 0, 0, ASSET_ID)
         assert len(findings) == 1
         assert findings[0].data_type == SensitiveDataType.FINANCIAL_CREDIT_CARD
 
     def test_detect_password(self, detector: RegexDetector) -> None:
-        findings = detector.detect("password: s3cr3t!", "config", 0, 0)
+        findings = detector.detect("password: s3cr3t!", "config", 0, 0, ASSET_ID)
         assert len(findings) == 1
         assert findings[0].data_type == SensitiveDataType.SECRET_PASSWORD
         assert findings[0].category == SensitiveCategory.CREDENTIALS
 
     def test_detect_private_key(self, detector: RegexDetector) -> None:
-        findings = detector.detect("-----BEGIN RSA PRIVATE KEY-----", "key", 0, 0)
+        findings = detector.detect("-----BEGIN RSA PRIVATE KEY-----", "key", 0, 0, ASSET_ID)
         assert len(findings) == 1
         assert findings[0].data_type == SensitiveDataType.SECRET_PRIVATE_KEY
 
     def test_detect_nothing_on_empty(self, detector: RegexDetector) -> None:
-        assert detector.detect("", "col", 0, 0) == []
-        assert detector.detect(None, "col", 0, 0) == []
+        assert detector.detect("", "col", 0, 0, ASSET_ID) == []
+        assert detector.detect(None, "col", 0, 0, ASSET_ID) == []
 
     def test_detect_nothing_on_clean_data(self, detector: RegexDetector) -> None:
-        assert detector.detect("Hello world", "col", 0, 0) == []
-        assert detector.detect(42, "col", 0, 0) == []
+        assert detector.detect("Hello world", "col", 0, 0, ASSET_ID) == []
+        assert detector.detect(42, "col", 0, 0, ASSET_ID) == []
 
     def test_invalid_dni_not_detected(self, detector: RegexDetector) -> None:
-        findings = detector.detect("12345678A", "dni", 0, 0)
+        findings = detector.detect("12345678A", "dni", 0, 0, ASSET_ID)
         assert len(findings) == 0
 
     def test_detector_id(self, detector: RegexDetector) -> None:
         assert detector.detector_id == "regex_detector"
 
     def test_lopd_category_set_for_pii(self, detector: RegexDetector) -> None:
-        findings = detector.detect("12345678Z", "dni", 0, 0)
+        findings = detector.detect("12345678Z", "dni", 0, 0, ASSET_ID)
         assert findings[0].lopd_category is not None

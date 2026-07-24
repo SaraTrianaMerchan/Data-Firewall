@@ -4,13 +4,14 @@ import hashlib
 from io import BytesIO
 from typing import Any
 
+import structlog
+
 from zieros_firewall.application.ports.file_reader import FileReader
 from zieros_firewall.domain.ingestion.entities import InformationAsset
 from zieros_firewall.domain.ingestion.exceptions import UnsupportedFileTypeError
 from zieros_firewall.domain.ingestion.value_objects import FileType, SHA256Hash
-from zieros_firewall.infrastructure.observability.logging import get_logger
 
-logger = get_logger(__name__)
+logger = structlog.get_logger(__name__)
 
 
 class IngestionService:

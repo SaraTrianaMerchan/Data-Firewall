@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 
+from zieros_firewall.application.ports.risk_engine import RiskEngine
 from zieros_firewall.domain.analysis.entities import AnalysisReport
 from zieros_firewall.domain.analysis.value_objects import (
     RegulatoryFlag,
@@ -26,7 +27,7 @@ SENSITIVITY_RISK: dict[SensitivityLevel, RiskLevel] = {
 RISK_ORDER = [RiskLevel.LOW, RiskLevel.MEDIUM, RiskLevel.HIGH, RiskLevel.CRITICAL]
 
 
-class DeterministicRiskEngine:
+class DeterministicRiskEngine(RiskEngine):
     def assess(
         self,
         report: AnalysisReport,

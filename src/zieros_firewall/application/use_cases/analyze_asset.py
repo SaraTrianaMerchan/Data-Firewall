@@ -1,29 +1,21 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from io import BytesIO
 
+import structlog
+
+from zieros_firewall.application.dto.results import AnalyzeAssetResult
 from zieros_firewall.application.ports.event_bus import EventBus
+from zieros_firewall.application.ports.risk_engine import RiskEngine
 from zieros_firewall.application.services.analysis_engine import AnalysisEngine
 from zieros_firewall.application.services.ingestion_service import IngestionService
-from zieros_firewall.domain.analysis.entities import AnalysisReport
-from zieros_firewall.domain.ingestion.entities import InformationAsset
 from zieros_firewall.domain.ingestion.value_objects import FileType
 from zieros_firewall.domain.pipeline.entities import PipelineExecution
 from zieros_firewall.domain.pipeline.value_objects import ExecutionStatus
-from zieros_firewall.domain.risk_assessment.entities import RiskAssessment
-from zieros_firewall.infrastructure.observability.logging import get_logger
-from zieros_firewall.infrastructure.risk.deterministic_risk_engine import DeterministicRiskEngine
 
-logger = get_logger(__name__)
+logger = structlog.get_logger(__name__)
 
-
-@dataclass
-class AnalyzeAssetResult:
-    asset: InformationAsset
-    report: AnalysisReport
-    risk_assessment: RiskAssessment
-    pipeline: PipelineExecution
+__all__ = ["AnalyzeAssetResult", "AnalyzeAssetUseCase"]
 
 
 class AnalyzeAssetUseCase:
@@ -32,7 +24,7 @@ class AnalyzeAssetUseCase:
         *,
         ingestion_service: IngestionService,
         analysis_engine: AnalysisEngine,
-        risk_engine: DeterministicRiskEngine,
+        risk_engine: RiskEngine,
         event_bus: EventBus,
     ) -> None:
         self._ingestion = ingestion_service

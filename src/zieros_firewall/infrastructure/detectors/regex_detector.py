@@ -159,10 +159,15 @@ PATTERNS: list[PatternSpec] = [
 ]
 
 
-class RegexDetector(Detector):
-    def __init__(self, asset_id: uuid.UUID) -> None:
-        self._asset_id = asset_id
+def _mask_sample(value: str) -> str:
+    """Mask a sensitive match so the raw value never leaves the analysis step."""
+    if len(value) <= 4:
+        return "*" * len(value)
+    visible = min(3, len(value) - 4)
+    return value[:visible] + "*" * (len(value) - visible - 2) + value[-2:]
 
+
+class RegexDetector(Detector):
     @property
     def detector_id(self) -> str:
         return "regex_detector"
@@ -172,7 +177,12 @@ class RegexDetector(Detector):
         return [p.data_type.value for p in PATTERNS]
 
     def detect(
-        self, cell_value: Any, column_name: str, column_index: int, row_index: int
+        self,
+        cell_value: Any,
+        column_name: str,
+        column_index: int,
+        row_index: int,
+        asset_id: uuid.UUID,
     ) -> list[SensitiveDataFinding]:
         if cell_value is None:
             return []
@@ -197,7 +207,7 @@ class RegexDetector(Detector):
 
             findings.append(
                 SensitiveDataFinding(
-                    asset_id=self._asset_id,
+                    asset_id=asset_id,
                     column_index=column_index,
                     column_name=column_name,
                     row_indices=[row_index],
@@ -205,7 +215,7 @@ class RegexDetector(Detector):
                     category=spec.category,
                     confidence=Confidence(confidence),
                     detector_id=self.detector_id,
-                    sample_match=matches[0][:50],
+                    sample_match=_mask_sample(matches[0][:50]),
                     occurrence_count=len(matches),
                     lopd_category=spec.lopd_category,
                 )
