@@ -1,4 +1,4 @@
-#ZierOS Data Firewall
+# ZierOS Data Firewall
 
 > **La capa de confianza entre los datos de una organización y la Inteligencia Artificial.**
 
